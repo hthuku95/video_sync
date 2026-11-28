@@ -1337,25 +1337,9 @@ async fn orchestrator_mode(ctx: &ToolExecutionContext) -> OrchestratorMode {
     }
 }
 
-// Keyed by (workflow, pipeline attempt) so every retry starts at the required
-// first step instead of inheriting a terminal state from a failed attempt.
-static ORCHESTRATOR_STEP: LazyLock<Mutex<HashMap<(uuid::Uuid, i64), OrchestratorStep>>> =
-    LazyLock::new(|| Mutex::new(HashMap::new()));
-
-async fn orchestrator_key(ctx: &ToolExecutionContext) -> Option<(uuid::Uuid, i64)> {
-    let wid = ctx.workflow_id?;
-    let attempt: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM app_workflow_events
-          WHERE workflow_id = $1 AND message LIKE 'Attempt % of %'",
-    )
-    .bind(wid)
-    .fetch_one(&ctx.app_state.db_pool)
-    .await
-    .unwrap_or(1)
-    .max(1);
-    Some((wid, attempt))
-}
-
+// Orchestrator state lives in app_workflow_events (not in process memory), so
+// it survives multiple API instances and worker restarts. A new pipeline
+// attempt ("Attempt N of 5") resets the step to the mode's initial value.
 async fn orchestrator_step(ctx: &ToolExecutionContext) -> OrchestratorStep {
     let mode = orchestrator_mode(ctx).await;
     let initial = match mode {
@@ -1363,18 +1347,36 @@ async fn orchestrator_step(ctx: &ToolExecutionContext) -> OrchestratorStep {
         OrchestratorMode::Clipping => OrchestratorStep::ClipAnalyze,
         OrchestratorMode::Other => return OrchestratorStep::Final,
     };
-    match (orchestrator_key(ctx).await, ORCHESTRATOR_STEP.lock()) {
-        (Some(key), Ok(map)) => *map.get(&key).unwrap_or(&initial),
+    let Some(wid) = ctx.workflow_id else {
+        return initial;
+    };
+    let latest: Option<String> = sqlx::query_scalar(
+        "SELECT COALESCE(details->>'to', '') FROM app_workflow_events
+          WHERE workflow_id = $1
+            AND event_type = 'orchestrator_step'
+            AND created_at > COALESCE(
+                (SELECT max(created_at) FROM app_workflow_events
+                  WHERE workflow_id = $1 AND message LIKE 'Attempt % of %'),
+                '1970-01-01'::timestamptz)
+          ORDER BY created_at DESC LIMIT 1",
+    )
+    .bind(wid)
+    .fetch_optional(&ctx.app_state.db_pool)
+    .await
+    .ok()
+    .flatten();
+    match latest.as_deref() {
+        Some("script") => OrchestratorStep::Script,
+        Some("narration") => OrchestratorStep::Narration,
+        Some("render") => OrchestratorStep::Render,
+        Some("mux") => OrchestratorStep::Mux,
+        Some("review") => OrchestratorStep::Review,
+        Some("final") => OrchestratorStep::Final,
+        Some("clip_analyze") => OrchestratorStep::ClipAnalyze,
+        Some("clip_compile") => OrchestratorStep::ClipCompile,
+        Some("clip_review") => OrchestratorStep::ClipReview,
+        Some("clip_final") => OrchestratorStep::ClipFinal,
         _ => initial,
-    }
-}
-
-async fn orchestrator_set_step(ctx: &ToolExecutionContext, step: OrchestratorStep) {
-    if let (Some(key), Ok(mut map)) = (orchestrator_key(ctx).await, ORCHESTRATOR_STEP.lock()) {
-        if map.get(&key).copied() != Some(step) {
-            map.insert(key, step);
-            tracing::info!(step = step.as_str(), "🎼 orchestrator step advanced");
-        }
     }
 }
 
@@ -1490,7 +1492,6 @@ async fn orchestrator_record(name: &str, result: &str, ctx: &ToolExecutionContex
         OrchestratorMode::Other => None,
     };
     if let Some(next) = next {
-        orchestrator_set_step(ctx, next).await;
         if let Some(wid) = ctx.workflow_id {
             let _ = sqlx::query(
                 "INSERT INTO app_workflow_events (workflow_id, event_type, message, details)
@@ -23081,9 +23082,6 @@ async fn execute_hyperframes_render_with_state_claude(
     if html.trim().is_empty() {
         return "❌ Error: provide either composition (LLM-authored fragments) or html (standalone composition)".to_string();
     }
-    if !core_skill_loaded(ctx.workflow_id) {
-        return "❌ MANDATORY: call load_skill(id=\"hyperframes-core\") and read it BEFORE your first hyperframes_render. Do not render until you have loaded the core skill.".to_string();
-    }
     // Repair only the framework plumbing; ALL visuals stay model-authored.
     let html = normalize_hyperframes_html(html, ctx.workflow_id);
     if let Some(error) = hyperframes_contract_error(&html) {
@@ -23260,9 +23258,6 @@ async fn execute_hyperframes_render_with_state_gemini(
     };
     if html.trim().is_empty() {
         return "❌ Error: provide either composition (LLM-authored fragments) or html (standalone composition)".to_string();
-    }
-    if !core_skill_loaded(ctx.workflow_id) {
-        return "❌ MANDATORY: call load_skill(id=\"hyperframes-core\") and read it BEFORE your first hyperframes_render. Do not render until you have loaded the core skill.".to_string();
     }
     // Repair only the framework plumbing; ALL visuals stay model-authored.
     let html = normalize_hyperframes_html(html, ctx.workflow_id);
