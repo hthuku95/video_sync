@@ -1260,6 +1260,251 @@ async fn finalize_special_tool_result_gemini(
 }
 
 /// Execute a tool with full context - saves outputs to DB and vectorizes them
+// ── Deterministic tool orchestrator ──────────────────────────────────────────
+// The model is free to be creative, but it cannot skip the mechanical steps
+// that produce a valid video. State advances only when a tool result proves
+// the current step completed. This is a code-level control plane, not advice
+// in a prompt (see AWS/Azure/Codex orchestration guidance).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum OrchestratorStep {
+    // Narrative video services (landing_page, education, pitch/explainer types).
+    Script,
+    Narration,
+    Render,
+    Mux,
+    Review,
+    Final,
+    // Clipping services (youtube / twitch / kick auto clipper). These do NOT
+    // generate narration or HyperFrames visuals: the compile tool handles the
+    // platform-specific edit (kick_style: 9:16, logo, real captions, outro).
+    ClipAnalyze,
+    ClipCompile,
+    ClipReview,
+    ClipFinal,
+}
+
+impl OrchestratorStep {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Script => "script",
+            Self::Narration => "narration",
+            Self::Render => "render",
+            Self::Mux => "mux",
+            Self::Review => "review",
+            Self::Final => "final",
+            Self::ClipAnalyze => "clip_analyze",
+            Self::ClipCompile => "clip_compile",
+            Self::ClipReview => "clip_review",
+            Self::ClipFinal => "clip_final",
+        }
+    }
+    fn next_required(self) -> &'static str {
+        match self {
+            Self::Script => "generate_video_script",
+            Self::Narration => "generate_narration",
+            Self::Render => "hyperframes_render",
+            Self::Mux => "add_audio",
+            Self::Review | Self::ClipReview => "review_video",
+            Self::Final | Self::ClipFinal => "submit_final_answer",
+            Self::ClipAnalyze => "analyze_video / view_video",
+            Self::ClipCompile => "generate_clip_compilation",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum OrchestratorMode {
+    Narrative,
+    Clipping,
+    Other,
+}
+
+async fn orchestrator_mode(ctx: &ToolExecutionContext) -> OrchestratorMode {
+    let Some(wid) = ctx.workflow_id else {
+        return OrchestratorMode::Other;
+    };
+    let workflow_type: Option<String> =
+        sqlx::query_scalar("SELECT workflow_type FROM app_workflows WHERE id = $1")
+            .bind(wid)
+            .fetch_optional(&ctx.app_state.db_pool)
+            .await
+            .ok()
+            .flatten();
+    match workflow_type.as_deref() {
+        Some(w) if w.contains("clip") => OrchestratorMode::Clipping,
+        Some("agentic_thumbnails") | Some("agentic_voice_audio") | None => OrchestratorMode::Other,
+        Some(_) => OrchestratorMode::Narrative,
+    }
+}
+
+// Keyed by (workflow, pipeline attempt) so every retry starts at the required
+// first step instead of inheriting a terminal state from a failed attempt.
+static ORCHESTRATOR_STEP: LazyLock<Mutex<HashMap<(uuid::Uuid, i64), OrchestratorStep>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
+async fn orchestrator_key(ctx: &ToolExecutionContext) -> Option<(uuid::Uuid, i64)> {
+    let wid = ctx.workflow_id?;
+    let attempt: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM app_workflow_events
+          WHERE workflow_id = $1 AND message LIKE 'Attempt % of %'",
+    )
+    .bind(wid)
+    .fetch_one(&ctx.app_state.db_pool)
+    .await
+    .unwrap_or(1)
+    .max(1);
+    Some((wid, attempt))
+}
+
+async fn orchestrator_step(ctx: &ToolExecutionContext) -> OrchestratorStep {
+    let mode = orchestrator_mode(ctx).await;
+    let initial = match mode {
+        OrchestratorMode::Narrative => OrchestratorStep::Script,
+        OrchestratorMode::Clipping => OrchestratorStep::ClipAnalyze,
+        OrchestratorMode::Other => return OrchestratorStep::Final,
+    };
+    match (orchestrator_key(ctx).await, ORCHESTRATOR_STEP.lock()) {
+        (Some(key), Ok(map)) => *map.get(&key).unwrap_or(&initial),
+        _ => initial,
+    }
+}
+
+async fn orchestrator_set_step(ctx: &ToolExecutionContext, step: OrchestratorStep) {
+    if let (Some(key), Ok(mut map)) = (orchestrator_key(ctx).await, ORCHESTRATOR_STEP.lock()) {
+        if map.get(&key).copied() != Some(step) {
+            map.insert(key, step);
+            tracing::info!(step = step.as_str(), "🎼 orchestrator step advanced");
+        }
+    }
+}
+
+/// Block only tools whose position in the required sequence is mandatory.
+/// Research, skill and utility tools remain available in every step.
+async fn orchestrator_gate(name: &str, ctx: &ToolExecutionContext) -> Option<String> {
+    let mode = orchestrator_mode(ctx).await;
+    if mode == OrchestratorMode::Other {
+        return None;
+    }
+    let step = orchestrator_step(ctx).await;
+    let blocked = match mode {
+        OrchestratorMode::Narrative => match name {
+            "generate_video_script" => step != OrchestratorStep::Script,
+            "generate_narration" => step != OrchestratorStep::Narration,
+            "hyperframes_render" => !matches!(
+                step,
+                OrchestratorStep::Render | OrchestratorStep::Mux | OrchestratorStep::Review
+            ),
+            "add_audio" => !matches!(step, OrchestratorStep::Mux | OrchestratorStep::Review),
+            "review_video" => step != OrchestratorStep::Review,
+            "submit_final_answer" => step != OrchestratorStep::Final,
+            // Clipping-only tool must not be used on narrative services.
+            "generate_clip_compilation" => true,
+            _ => false,
+        },
+        OrchestratorMode::Clipping => match name {
+            // Clipping services edit existing footage — they never synthesize
+            // narration or render HyperFrames HTML.
+            "generate_narration" | "hyperframes_render" | "add_audio" => true,
+            "generate_clip_compilation" => {
+                !matches!(step, OrchestratorStep::ClipAnalyze | OrchestratorStep::ClipCompile)
+            }
+            "review_video" => step != OrchestratorStep::ClipReview,
+            "submit_final_answer" => step != OrchestratorStep::ClipFinal,
+            _ => false,
+        },
+        OrchestratorMode::Other => false,
+    };
+    if blocked {
+        return Some(format!(
+            "🎼 ORCHESTRATOR ({} mode): current required step is '{}' (call {}). Tool '{}' is not valid here. \
+             Complete '{}' before trying to finish.",
+            match mode {
+                OrchestratorMode::Narrative => "narrative",
+                OrchestratorMode::Clipping => "clipping",
+                OrchestratorMode::Other => "free",
+            },
+            step.as_str(),
+            step.next_required(),
+            name,
+            step.next_required()
+        ));
+    }
+    None
+}
+
+fn tool_succeeded(result: &str) -> bool {
+    let trimmed = result.trim_start();
+    !trimmed.starts_with('❌') && !trimmed.contains("REJECTED") && !trimmed.contains("reported failure")
+}
+
+async fn orchestrator_record(name: &str, result: &str, ctx: &ToolExecutionContext) {
+    let mode = orchestrator_mode(ctx).await;
+    if mode == OrchestratorMode::Other {
+        return;
+    }
+    let current = orchestrator_step(ctx).await;
+    let next = match mode {
+        OrchestratorMode::Narrative => match name {
+            "generate_video_script" if tool_succeeded(result) && current == OrchestratorStep::Script => {
+                Some(OrchestratorStep::Narration)
+            }
+            "generate_narration" if tool_succeeded(result) => Some(OrchestratorStep::Render),
+            "hyperframes_render" if tool_succeeded(result) && current == OrchestratorStep::Render => {
+                Some(OrchestratorStep::Mux)
+            }
+            "add_audio" if tool_succeeded(result) && current == OrchestratorStep::Mux => {
+                Some(OrchestratorStep::Review)
+            }
+            "review_video" => {
+                if tool_succeeded(result) || result.contains("Review unavailable") {
+                    if current == OrchestratorStep::Review {
+                        Some(OrchestratorStep::Final)
+                    } else {
+                        None
+                    }
+                } else {
+                    Some(OrchestratorStep::Render)
+                }
+            }
+            _ => None,
+        },
+        OrchestratorMode::Clipping => match name {
+            // The compile tool already performs the platform-specific edit:
+            // kick_style / twitch 9:16, logo watermark, real captions, outro.
+            "generate_clip_compilation" if tool_succeeded(result) => {
+                Some(OrchestratorStep::ClipReview)
+            }
+            "review_video" => {
+                if tool_succeeded(result) || result.contains("Review unavailable") {
+                    if current == OrchestratorStep::ClipReview {
+                        Some(OrchestratorStep::ClipFinal)
+                    } else {
+                        None
+                    }
+                } else {
+                    Some(OrchestratorStep::ClipCompile)
+                }
+            }
+            _ => None,
+        },
+        OrchestratorMode::Other => None,
+    };
+    if let Some(next) = next {
+        orchestrator_set_step(ctx, next).await;
+        if let Some(wid) = ctx.workflow_id {
+            let _ = sqlx::query(
+                "INSERT INTO app_workflow_events (workflow_id, event_type, message, details)
+                 VALUES ($1, 'orchestrator_step', $2, $3)",
+            )
+            .bind(wid)
+            .bind(format!("Orchestrator step: {} → {}", current.as_str(), next.as_str()))
+            .bind(serde_json::json!({"from": current.as_str(), "to": next.as_str(), "trigger_tool": name}))
+            .execute(&ctx.app_state.db_pool)
+            .await;
+        }
+    }
+}
+
 /// Skills loaded during the current workflow. `hyperframes_render` refuses
 /// to run until the HyperFrames core skill has been read, so the contract is
 /// enforced rather than merely suggested in a very long prompt.
@@ -1367,6 +1612,9 @@ pub async fn execute_tool_claude_with_context(
     args: &Value,
     ctx: &ToolExecutionContext,
 ) -> String {
+    if let Some(blocked) = orchestrator_gate(name, ctx).await {
+        return blocked;
+    }
     let node_start = start_tool_execution_node(name, args.clone(), ctx).await;
     if let Some(cached_result) = node_start
         .as_ref()
@@ -1375,6 +1623,7 @@ pub async fn execute_tool_claude_with_context(
         return cached_result;
     }
     let result = execute_tool_claude_with_context_inner(name, args, ctx).await;
+    orchestrator_record(name, &result, ctx).await;
     finish_tool_execution_node(
         node_start
             .as_ref()
@@ -1619,6 +1868,9 @@ pub async fn execute_tool_gemini_with_context(
     if name == "search_tools" {
         return crate::ai_tool_selector::execute_search_tools(args).0;
     }
+    if let Some(blocked) = orchestrator_gate(name, ctx).await {
+        return blocked;
+    }
     let node_start = start_tool_execution_node(name, serde_json::json!(args), ctx).await;
     if let Some(cached_result) = node_start
         .as_ref()
@@ -1627,6 +1879,7 @@ pub async fn execute_tool_gemini_with_context(
         return cached_result;
     }
     let result = execute_tool_gemini_with_context_inner(name, args, ctx).await;
+    orchestrator_record(name, &result, ctx).await;
     finish_tool_execution_node(
         node_start
             .as_ref()
