@@ -248,6 +248,55 @@ impl HyperFramesClient {
         (out, media)
     }
 
+    /// Local registry search through the shim's Node/CLI runtime. The Rust
+    /// container has no Node, and hand-authoring a named effect is a quality
+    /// failure when ~450 registry items already implement it.
+    pub async fn catalog(
+        &self,
+        query: &str,
+        kind: Option<&str>,
+        tag: Option<&str>,
+    ) -> Result<Value, String> {
+        let mut body = serde_json::json!({ "query": query });
+        if let Some(kind) = kind {
+            body["type"] = serde_json::json!(kind);
+        }
+        if let Some(tag) = tag {
+            body["tag"] = serde_json::json!(tag);
+        }
+        let resp = self
+            .client
+            .post(format!("{}/catalog", self.base_url))
+            .json(&body)
+            .send()
+            .await
+            .map_err(|e| format!("HyperFrames catalog failed: {e}"))?;
+        let status = resp.status();
+        let text = resp.text().await.unwrap_or_default();
+        if !status.is_success() {
+            return Err(format!("HyperFrames catalog HTTP {status}: {text}"));
+        }
+        serde_json::from_str(&text).map_err(|e| format!("HyperFrames catalog parse failed: {e}"))
+    }
+
+    /// Transient site capture. Files are returned as base64 so the caller can
+    /// upload them to our cloud bucket — nothing stays on the app server.
+    pub async fn capture(&self, url: &str) -> Result<Value, String> {
+        let resp = self
+            .client
+            .post(format!("{}/capture", self.base_url))
+            .json(&serde_json::json!({ "url": url }))
+            .send()
+            .await
+            .map_err(|e| format!("HyperFrames capture failed: {e}"))?;
+        let status = resp.status();
+        let text = resp.text().await.unwrap_or_default();
+        if !status.is_success() {
+            return Err(format!("HyperFrames capture HTTP {status}: {text}"));
+        }
+        serde_json::from_str(&text).map_err(|e| format!("HyperFrames capture parse failed: {e}"))
+    }
+
     pub async fn submit(&self, html: &str, resolution: Option<&str>) -> Result<String, String> {
         let (html_body, media) = self.media_bundle(html).await;
         let mut body = serde_json::json!({ "html": html_body });
@@ -281,8 +330,10 @@ impl HyperFramesClient {
             .ok_or_else(|| "HyperFrames submit response missing job_id".to_string())
     }
 
-    /// Poll one job until done/failed. Short requests, 10s cadence.
-    pub async fn poll(&self, job_id: &str, timeout_secs: u64) -> Result<(), String> {
+    /// Poll one job until done/failed. Short requests, 10s cadence. Returns
+    /// the final status envelope so callers can surface check findings and
+    /// visual-review evidence to the agent.
+    pub async fn poll(&self, job_id: &str, timeout_secs: u64) -> Result<Value, String> {
         let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(timeout_secs);
         loop {
             if tokio::time::Instant::now() > deadline {
@@ -305,7 +356,7 @@ impl HyperFramesClient {
                 Err(_) => continue,
             };
             match json.get("status").and_then(|v| v.as_str()) {
-                Some("done") => return Ok(()),
+                Some("done") => return Ok(json),
                 Some("failed") => {
                     let err = json
                         .get("error")
@@ -372,7 +423,18 @@ impl HyperFramesClient {
         }
         let job_id = self.submit(html, resolution).await?;
         tracing::info!("🎬 HyperFrames job submitted: {job_id}");
-        self.poll(&job_id, timeout_secs).await?;
+        let state = self.poll(&job_id, timeout_secs).await?;
+        if let Some(check) = state.get("check") {
+            tracing::info!("🔍 HyperFrames check findings: {}", check);
+        }
+        if let Some(review) = state.get("review") {
+            let count = review
+                .get("files")
+                .and_then(|v| v.as_array())
+                .map(|v| v.len())
+                .unwrap_or(0);
+            tracing::info!("🖼 HyperFrames review frames available: {count}");
+        }
         let path = self.download(&job_id, filename).await?;
         tracing::info!("✅ HyperFrames render ready: {path}");
         Ok(path)

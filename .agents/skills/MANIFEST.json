@@ -1,0 +1,27 @@
+{
+  "skills": {
+    "embedded-captions": "983a4e61310d05c4a5c5a4fff2262c24ef1929478831e3afb76b0ab584b09bce",
+    "faceless-explainer": "7a7f6f52a960cfff7ce41ba4d4a566c17f0c17af18c13f340afa73241ae5de4d",
+    "figma": "7de64558985ceec0afcaaaebb432a44b6188d640825cffa5929809d94765d1c3",
+    "general-video": "db87c1909eff755d810f83de6064bfb7c52a76e76ba388d4b00c98893dddcb1f",
+    "hyperframes": "dd67af24e6ca148769f191abd68e670bade17c4b8c847d1ff9aa847fbd7ffe23",
+    "hyperframes-animation": "b35f1f8eff68e9ff480a5d5d343a1bf5a40ebb7d0d9be20b0b980cfdb36047f3",
+    "hyperframes-audio": "daf3250390426ef096a7d2f71082919418099decbd1f31288640a43b43c7e293",
+    "hyperframes-cli": "be481984f8d3c871c353a4ba82bb295a416634e11938de2081b950e9e488a3ff",
+    "hyperframes-core": "18ac7784765cc29af5a4d88f2a63a15deaf5395985009af188b5e3718edcfe3d",
+    "hyperframes-creative": "9da7b7ac84c8d884b54125887ecca1a645a38337013082b96af2fdc0259c945a",
+    "hyperframes-keyframes": "d6484e8367ed522f2a89af9ec30ae3cd86ae243b5a23c5ab00a7a682e3d1a791",
+    "hyperframes-registry": "f1925b202cabd125b509658b11db593b55340b1926ecb056fc31aa4233a2b4f6",
+    "hyperframes-studio": "85a595e24674c0a95c868359570aed467cbd01c8621c0d36b4bd55769b98bea7",
+    "media-use": "0f08ff6b493a46e0505dcc9c0c607e517e0eb70e7dc2b7b5c1f51b4f27bb6181",
+    "motion-graphics": "0024b21e05ca584b81598347abb58e4735988d56fe23721e70be9b08b805fce2",
+    "music-to-video": "a13f792408a391e32cbd8625857fd5cb915704b73a24fd1e471a4239921f1545",
+    "pr-to-video": "17bb52422425c8b6aafd7fba92f705bfd5129b959d2a20945a5e28727173383f",
+    "product-launch-video": "ea435b4e44c1a2fd50371e6e7e1e3c89ae01fd31528afba5b46f037274bceed9",
+    "remotion-to-hyperframes": "883495113b6130e7ee48724bc00705cd28966197ef0bc2d8543a2ff2d6776187",
+    "slideshow": "a17b9d27ec3a3256bda717cf4796b8b8bd1d6770fbd4dbf5cd2f7f59662ac11e",
+    "talking-head-recut": "84bb6ba0ac3cb0505f09dd1ded0a07e2298daed6c33c05d7bb9a56d0ade53d2c"
+  },
+  "count": 21,
+  "source": "VideoSyncIntegrations/HyperFrames/skills"
+}

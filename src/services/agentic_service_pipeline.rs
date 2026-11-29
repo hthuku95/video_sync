@@ -1806,9 +1806,8 @@ Save your final video as .mp4 (landscape 16:9 recommended)"#,
             | ServiceType::InvestorPitch
             | ServiceType::YearInReview
             | ServiceType::IsometricExplainer => "faceless-explainer",
-            ServiceType::Clipping
-            | ServiceType::VoiceAudio
-            | ServiceType::Thumbnails => "captions-and-recuts",
+            ServiceType::Clipping | ServiceType::VoiceAudio => "talking-head-recut",
+            ServiceType::Thumbnails => "motion-graphics",
         };
         base = format!(
             "{}\n\n## HYPERFRAMES ROUTE (MANDATORY FIRST TOOL CALLS)\n\
@@ -1859,6 +1858,8 @@ Save your final video as .mp4 (landscape 16:9 recommended)"#,
 ### Quality bar and final output
 - Use a named registry technique plus at least 3 distinct HyperFrames features per video. Put the prospect's real hero image/product screenshot in the composition. A video that is only text or a waveform on a flat background is a quality failure.
 - MEDIA POLICY: all media lives in our cloud buckets, never on the app server and never as data URIs. Never put a raw images.pexels.com URL in HTML; call pexels_download_photo/video and use the returned cloud URL. Score candidates with analyze_pexels_thumbnail (NIM vision via the fallback chain), never Gemini directly.
+- Before the first render call hyperframes_catalog with an English description of each non-trivial move, and name one returned item in TECHNIQUE. For a prospect website, call hyperframes_capture(url) first and compose from the returned real screenshots, palette and cloud asset URLs.
+- For narrated videos longer than ~20s, author a storyboard plan before scenes: arc, a direction block, one deliberate breather, and a callback of the opening motif at the end. Do not emit a flat list of unrelated cards.
 - Audio-first: generate_video_script -> generate_narration -> hyperframes_render -> add_audio -> review_video -> submit_final_answer with the .mp4. Never submit narration audio or an image as final. Blender and Manim are disabled on every service."#
     }
 

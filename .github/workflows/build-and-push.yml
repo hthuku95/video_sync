@@ -16,6 +16,27 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
+      # Creation workflows are skills; a stale or partial vendor silently
+      # degrades video quality. Pin the SKILL.md snapshot and fail on drift.
+      - name: Verify vendored HyperFrames skills
+        run: |
+          python3 - <<'PY'
+          import hashlib, json, os, sys
+          root = ".agents/skills"
+          manifest = json.load(open(f"{root}/MANIFEST.json"))
+          actual = {}
+          for name in sorted(os.listdir(root)):
+              path = os.path.join(root, name, "SKILL.md")
+              if os.path.isfile(path):
+                  actual[name] = hashlib.sha256(open(path, "rb").read()).hexdigest()
+          if actual != manifest["skills"]:
+              print("Vendored skills drifted from the pinned snapshot:", file=sys.stderr)
+              print("missing:", sorted(set(manifest["skills"]) - set(actual)), file=sys.stderr)
+              print("changed:", sorted(k for k in set(actual) & set(manifest["skills"]) if actual[k] != manifest["skills"][k]), file=sys.stderr)
+              sys.exit(1)
+          print(f"Verified {len(actual)} vendored skills")
+          PY
+
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v3
 

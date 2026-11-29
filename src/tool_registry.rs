@@ -106,6 +106,8 @@ impl ToolRegistry {
                 declarations.push(Self::list_skills_tool());
                 declarations.push(Self::load_skill_tool());
                 declarations.push(Self::search_skills_tool());
+                declarations.push(Self::hyperframes_catalog_tool());
+                declarations.push(Self::hyperframes_capture_tool());
                 declarations.push(Self::load_skill_file_tool());
                 let contract = Self::completion_contract(profile);
                 let mandatory: BTreeSet<&str> =
@@ -578,6 +580,51 @@ impl ToolRegistry {
                 param_type: "object".to_string(),
                 properties: props,
                 required: vec!["id".to_string(), "path".to_string()],
+            },
+        }
+    }
+
+    fn hyperframes_catalog_tool() -> FunctionDeclaration {
+        let mut props = HashMap::new();
+        props.insert(
+            "query".to_string(),
+            gemini_property(
+                "string",
+                "English description of the move/effect you need, e.g. 'reveal a headline one line at a time'.",
+            ),
+        );
+        props.insert(
+            "type".to_string(),
+            gemini_property("string", "Optional: 'block' or 'component'."),
+        );
+        props.insert(
+            "tag".to_string(),
+            gemini_property("string", "Optional registry tag filter."),
+        );
+        FunctionDeclaration {
+            name: "hyperframes_catalog".to_string(),
+            description: "Search the HyperFrames registry before hand-authoring any named visual effect. Returns ranked installable blocks/components. Use the name of a result in the composition technique slot.".to_string(),
+            parameters: Parameters {
+                param_type: "object".to_string(),
+                properties: props,
+                required: vec!["query".to_string()],
+            },
+        }
+    }
+
+    fn hyperframes_capture_tool() -> FunctionDeclaration {
+        let mut props = HashMap::new();
+        props.insert(
+            "url".to_string(),
+            gemini_property("string", "The prospect's real website URL to capture."),
+        );
+        FunctionDeclaration {
+            name: "hyperframes_capture".to_string(),
+            description: "Headless-capture the prospect's real site: screenshots, brand tokens and assets, uploaded to our cloud bucket. Required for product/site videos; never fabricate a site's look.".to_string(),
+            parameters: Parameters {
+                param_type: "object".to_string(),
+                properties: props,
+                required: vec!["url".to_string()],
             },
         }
     }

@@ -1565,6 +1565,116 @@ async fn execute_skill_tool(
     ctx: &ToolExecutionContext,
 ) -> Option<String> {
     match name {
+        "hyperframes_catalog" => {
+            let hf = match ctx.app_state.hyperframes_client.as_ref() {
+                Some(client) => client,
+                None => return Some("❌ HyperFrames client not configured".to_string()),
+            };
+            let query = args.get("query").and_then(|v| v.as_str()).unwrap_or("");
+            let kind = args.get("type").and_then(|v| v.as_str());
+            let tag = args.get("tag").and_then(|v| v.as_str());
+            match hf.catalog(query, kind, tag).await {
+                Ok(value) => {
+                    let mut out = String::from("HyperFrames registry results (query in English):\n");
+                    let tier = value
+                        .get("result")
+                        .and_then(|r| r.get("tier"))
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("unknown");
+                    out.push_str(&format!("tier: {tier}\n"));
+                    let results = value
+                        .get("result")
+                        .and_then(|r| r.get("results"))
+                        .and_then(|v| v.as_array());
+                    if let Some(results) = results {
+                        for item in results.iter().take(12) {
+                            let name = item
+                                .get("name")
+                                .and_then(|v| v.as_str())
+                                .unwrap_or("");
+                            let title = item
+                                .get("title")
+                                .and_then(|v| v.as_str())
+                                .unwrap_or("");
+                            let description = item
+                                .get("description")
+                                .and_then(|v| v.as_str())
+                                .unwrap_or("");
+                            out.push_str(&format!(
+                                "- {name} — {title}: {}\n",
+                                description.chars().take(180).collect::<String>()
+                            ));
+                        }
+                    }
+                    if out.lines().count() <= 2 {
+                        out.push_str(&value.get("output").and_then(|v| v.as_str()).unwrap_or(""));
+                    }
+                    out.push_str(
+                        "\nPick a named item and use it in your composition's TECHNIQUE slot; do not hand-author the effect.",
+                    );
+                    Some(out)
+                }
+                Err(error) => Some(format!("❌ {error}")),
+            }
+        }
+        "hyperframes_capture" => {
+            let hf = match ctx.app_state.hyperframes_client.as_ref() {
+                Some(client) => client,
+                None => return Some("❌ HyperFrames client not configured".to_string()),
+            };
+            let url = args.get("url").and_then(|v| v.as_str()).unwrap_or("");
+            match hf.capture(url).await {
+                Ok(value) => {
+                    let mut out = format!("Real site capture for {url}:\n");
+                    out.push_str(
+                        &value.get("output").and_then(|v| v.as_str()).unwrap_or("").chars().take(1500).collect::<String>(),
+                    );
+                    out.push_str("\nCloud assets:\n");
+                    let mut uploaded = 0;
+                    if let Some(files) = value.get("files").and_then(|v| v.as_array()) {
+                        for file in files.iter().take(8) {
+                            let name = file
+                                .get("name")
+                                .and_then(|v| v.as_str())
+                                .unwrap_or("capture");
+                            let data = file.get("data").and_then(|v| v.as_str()).unwrap_or("");
+                            let bytes = match BASE64_STANDARD.decode(data) {
+                                Ok(bytes) if bytes.len() > 1_000 && bytes.len() < 3_000_000 => bytes,
+                                _ => continue,
+                            };
+                            let base = std::path::Path::new(name)
+                                .file_name()
+                                .and_then(|n| n.to_str())
+                                .unwrap_or("capture.png");
+                            let safe: String = base
+                                .chars()
+                                .map(|c| {
+                                    if c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == '.' {
+                                        c
+                                    } else {
+                                        '_'
+                                    }
+                                })
+                                .collect();
+                            let temp = format!("/tmp/opencode/hf_capture_{}_{}", uuid::Uuid::new_v4(), safe);
+                            if std::fs::write(&temp, &bytes).is_err() {
+                                continue;
+                            }
+                            if let Some(cloud_url) = upload_tool_output_to_cloud(&temp, ctx).await {
+                                out.push_str(&format!("- {name}: {cloud_url}\n"));
+                                uploaded += 1;
+                            }
+                            let _ = std::fs::remove_file(&temp);
+                        }
+                    }
+                    if uploaded == 0 {
+                        out.push_str("- (no assets uploaded — use Pexels media tools and the site's palette instead)\n");
+                    }
+                    Some(out)
+                }
+                Err(error) => Some(format!("❌ {error}")),
+            }
+        }
         "list_skills" => {
             let mut out = String::from("Available skills (call load_skill with the exact id):\n");
             for skill in crate::services::skill_registry::discover_file_skills() {
