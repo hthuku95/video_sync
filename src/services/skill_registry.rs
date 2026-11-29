@@ -227,7 +227,8 @@ pub fn load_skill_file(id: &str, relative: &str) -> Result<String, String> {
         .ok_or_else(|| format!("unknown skill '{id}'"))?;
     let base = descriptor
         .path
-        .parent()
+        .as_deref()
+        .and_then(|path| path.parent())
         .ok_or_else(|| format!("skill '{id}' has no directory"))?;
     let candidate = base.join(relative);
     let base_canonical = base
