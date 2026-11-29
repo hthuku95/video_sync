@@ -385,7 +385,12 @@ fn service_tool_names(scope: &str) -> Option<Vec<&'static str>> {
     };
     // Skill tools are available in EVERY service scope — they are harness
     // meta-tools, not service-specific capabilities.
-    names.extend(["list_skills", "load_skill", "search_skills"]);
+    names.extend([
+        "list_skills",
+        "load_skill",
+        "load_skill_file",
+        "search_skills",
+    ]);
     Some(names)
 }
 

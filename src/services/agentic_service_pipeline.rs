@@ -1790,6 +1790,34 @@ Save your final video as .mp4 (landscape 16:9 recommended)"#,
         if !base.contains("UNIVERSAL MEDIA QUALITY CONTRACT") {
             base = format!("{}\n\n{}", base, Self::universal_quality_contract());
         }
+        // HyperFrames router: the skill for the video KIND is the source of
+        // truth for structure, beats and craft. Load it before authoring.
+        let route_skill = match service_type {
+            ServiceType::LandingPage | ServiceType::ProductMockup | ServiceType::FullStack => {
+                "product-launch-video"
+            }
+            ServiceType::Education
+            | ServiceType::BusinessExplainer
+            | ServiceType::ManimExplainer
+            | ServiceType::WhiteboardAnimation
+            | ServiceType::KineticTypography
+            | ServiceType::AnimatedInfographic
+            | ServiceType::AlgorithmViz
+            | ServiceType::InvestorPitch
+            | ServiceType::YearInReview
+            | ServiceType::IsometricExplainer => "faceless-explainer",
+            ServiceType::Clipping
+            | ServiceType::VoiceAudio
+            | ServiceType::Thumbnails => "captions-and-recuts",
+        };
+        base = format!(
+            "{}\n\n## HYPERFRAMES ROUTE (MANDATORY FIRST TOOL CALLS)\n\
+             1. call load_skill(id=\"hyperframes\") — the router and render contract.\n\
+             2. call load_skill(id=\"{}\") — the guide for THIS video kind.\n\
+             3. read the guide's referenced files with load_skill_file(id, path) when it tells you to.\n\
+             Do not author a composition or call hyperframes_render before steps 1 and 2.",
+            base, route_skill
+        );
         base
     }
 
@@ -1799,27 +1827,39 @@ Save your final video as .mp4 (landscape 16:9 recommended)"#,
     fn universal_quality_contract() -> &'static str {
         r#"## UNIVERSAL MEDIA QUALITY CONTRACT (ALL SERVICES — enabled or disabled)
 
-### HyperFrames composition contract (MANDATORY — non-compliant HTML is rejected before render)
-- BEFORE your first hyperframes_render call, call load_skill(id="hyperframes-core") and read it. For product/site videos also load "product-launch-video"; for animation/3D also load "hyperframes-animation" and "media-use". These are real skills loaded on demand — using them is required, not optional.
-- Call hyperframes_render with `composition` (PREFERRED): supply YOUR OWN global_css, palette, timeline_js (seekable GSAP, use __COMPOSITION_ID__ where needed) and scenes[{start,duration,html,css,media}]. You author every visual detail — the server only wraps your fragments in the required root/clip/timeline envelope. There are NO templates and NO preset layouts. The legacy `html` argument is supported as a fallback only.
-- EVERY timed scene MUST be an element with class="clip" AND data-start="..." AND data-duration="...". Scenes tile end-to-end on the narration timeline with no gaps or overlaps. Untimed scenes are invisible to the renderer.
-- Register EXACTLY ONE paused timeline: window.__timelines["unique_id"] = gsap.timeline({paused:true}). Animate CHILD nodes with gsap.fromTo (never a CSS initial transform on the same property). The renderer seeks this timeline; root data-duration sets the output length.
-- NEVER use .active CSS class toggles, opacity:0 on untimed scenes, or display/visibility/autoAlpha tweens on a .clip. The framework owns clip visibility. No render-time clocks, unseeded Math.random, network calls or input state — rendering must be deterministic.
-- Media playback is framework-owned: put <img>/<video> inside timed clips with data-start/data-duration; never set crossorigin on media; every <audio> needs an id or the render is silent.
+### Composition contract (enforced by the renderer)
+- Call hyperframes_render with `composition`: YOUR OWN global_css, palette, timeline_js (seekable GSAP, use __COMPOSITION_ID__) and scenes[{start,duration,html,css,media}]. The server only wraps your fragments in the valid envelope. No templates, no preset layouts.
+- Every timed scene is class="clip" with data-start and data-duration; scenes tile end-to-end. One paused timeline at window.__timelines["id"]; animate child nodes with gsap.fromTo. No CSS transforms that GSAP also touches; no display/visibility/autoAlpha tweens on clips; no wall clock, network or unseeded randomness at render time.
+- The root canvas size is set by the requested destination: 9:16 -> 1080x1920, 16:9 -> 1920x1080, 1:1 -> 1080x1080. Never hard-code a different root size.
+- Media is framework-owned: <img>/<video> inside timed clips, no crossorigin, every <audio> has an id.
 
-### 3D and Polyfork (use whenever a scene needs 3D or 3D-looking depth)
-- Call polyfork_search_assets BEFORE writing HTML for ANY 3D-looking element (product, building, vehicle, character, terrain, prop). Hotlink the returned module or GLB — import createAsset from 'https://polyfork.dev/cdn/{id}.mjs' or load the GLB with three.js GLTFLoader.
-- Required import map entries: "three" AND "three/addons/" (trailing slash required). Construct the renderer with preserveDrawingBuffer: true. Wait for the model to load BEFORE the timeline starts (seek-safe). Characters carry Idle/Walk/Run clips; tint assets with their returned hex palettes. Hotlinking is allowed; NEVER bulk-download or re-serve the catalog.
+### Prompt anatomy — use this shape for YOUR composition
+- SPEC: state duration as "~Ns" (the spoken track sets real length), and the destination shape.
+- BEATS: timestamp each beat (e.g. "Beat 2 (4-9s): ..."). One idea per beat, one focal element.
+- COPY: quote exact on-screen words; unquoted copy gets paraphrased.
+- TECHNIQUE: name a real registry block from the `hyperframes-registry` skill (data-chart, x-post, caption-highlight, vfx-liquid-background, code-typing, apple-money-count, ...) and ADAPT it. Do not freehand a named visual effect.
+- NEGATIVES: close gaps explicitly ("no narration" != silent; say "no audio at all"), ban purple-blue gradients, bokeh, browser chrome, drop-shadow cards, unseeded randomness.
+- SPECTACLE: exactly one exaggerated moment, named and placed ("On the CTA at 6s, one bloom flash"). Everything else stays restrained.
 
-### Huashu-art-motion + Bang-Motion director rules (every service)
-- Camera language is punctuation, not decoration: hold when the subject moves; slow pushes for transitions, fast moves for accents only; never three pushes in a row.
-- Shots are 2–6 seconds with ONE concrete object performing ONE concrete action. ONE style and ONE palette per video. Avoid blue-purple/neon AI-slop colours; prefer real materials. End on a hero-object action, not a quote card.
-- One continuous world per scene with a persistent subject; CUT on motion with varied transitions, never fade-out sections; text lives INSIDE the scene world (max 2 levels, >=30px at 1080px width), entries DECELERATE as they land and exits ACCELERATE out, nothing grows from zero, end card <=2s.
+### Shared motion preamble
+- Land elements, then hold them still. Keep moving only what is actually live (a feed, a counter, the camera travelling to the next thing).
+- Move the camera to travel between things, not for its own sake. Overlap the next entrance while the previous is still settling.
+- One idea per move: combine properties only when they say the same thing. Overshoot only on physical objects, never on text/UI/numbers.
+- Depth: near layers move faster than far layers; one blurred foreground pass is enough.
+- Transitions are caused by something on screen (whip-pan, cinematic-zoom, shader morph); never fade one scene out then fade the next in.
+- Use an ambient idle instead of a frozen final frame; give every second a job.
+
+### Density contract
+- Every scene carries one focal element at display scale, at least two supporting elements on their own staggered cues, and persistent chrome. Compose asymmetrically (60/40), never one element centred in emptiness. Use three depth layers with parallax.
+- VO-paced reveals: each element lands on its spoken cue; supporting elements keep resolving mid-thought; the scene completes as the narration moves on. Music under -18 dB / carved under the voice; SFX on named moments; word-timed embedded captions.
+
+### 3D and Polyfork
+- Real depth/lighting/camera -> Three.js via the adapter; CSS perspective reads flat. Use polyfork_search_assets for 3D props and hotlink the returned module/GLB; required import map entries "three" and "three/addons/"; preserveDrawingBuffer: true; load before the timeline starts.
 
 ### Quality bar and final output
-- Use at least 3 distinct HyperFrames features per video (VFX shaders, Slug kinetic typography, d3 charts, GSAP timelines, Lottie, audio-reactive motion, masks, CSS perspective/parallax). Put the prospect's real hero image/product screenshot in the composition when available. A video that is only text on a flat background is a quality failure.
-- MEDIA POLICY (non-negotiable): all media must live in our cloud storage buckets, never on the app server and never as data URIs. Never put a raw `images.pexels.com` / `videos.pexels.com` URL into the HTML. Always call `pexels_download_photo` or `pexels_download_video` (they download and upload to the bucket) and use the returned cloud URL in the composition. Score Pexels candidates with `analyze_pexels_thumbnail` (NVIDIA NIM vision via the model fallback chain), never with Gemini directly.
-- Audio-first: generate_video_script -> generate_narration (timeline is the clock) -> hyperframes_render -> add_audio -> review_video -> submit_final_answer with the .mp4. Never submit narration audio or an image as the final deliverable. Blender and Manim are DISABLED on every service; use HyperFrames for all visuals including equations, charts and diagrams."#
+- Use a named registry technique plus at least 3 distinct HyperFrames features per video. Put the prospect's real hero image/product screenshot in the composition. A video that is only text or a waveform on a flat background is a quality failure.
+- MEDIA POLICY: all media lives in our cloud buckets, never on the app server and never as data URIs. Never put a raw images.pexels.com URL in HTML; call pexels_download_photo/video and use the returned cloud URL. Score candidates with analyze_pexels_thumbnail (NIM vision via the fallback chain), never Gemini directly.
+- Audio-first: generate_video_script -> generate_narration -> hyperframes_render -> add_audio -> review_video -> submit_final_answer with the .mp4. Never submit narration audio or an image as final. Blender and Manim are disabled on every service."#
     }
 
     /// Narrative video types that must obey the story contract. Visual-tool

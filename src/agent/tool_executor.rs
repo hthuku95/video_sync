@@ -86,6 +86,34 @@ fn assemble_composition(comp: &Value, wid: Option<uuid::Uuid>) -> Result<String,
     Ok(html)
 }
 
+/// HyperFrames canvas size comes from the root's data-width/data-height, not
+/// from a hard-coded style in the model's HTML. Enforce the requested
+/// destination so a social video cannot render as a 1280x240 banner.
+fn enforce_canvas(html: &str, resolution: Option<&str>) -> String {
+    let (width, height) = match resolution.unwrap_or("").to_ascii_lowercase().as_str() {
+        "portrait" => ("1080", "1920"),
+        "square" => ("1080", "1080"),
+        _ => ("1920", "1080"),
+    };
+    let mut out = html.to_string();
+    let lower = out.to_ascii_lowercase();
+    if let Some(pos) = lower.find("data-composition-id") {
+        let start = out[..pos].rfind('<').unwrap_or(0);
+        if let Some(end_rel) = out[pos..].find('>') {
+            let end = pos + end_rel;
+            let tag = out[start..=end].to_string();
+            if !tag.contains("data-width") {
+                let fixed = tag.replace(
+                    '>',
+                    &format!(" data-width=\"{width}\" data-height=\"{height}\">"),
+                );
+                out.replace_range(start..=end, &fixed);
+            }
+        }
+    }
+    out
+}
+
 /// Mechanically repair a model-authored composition so it satisfies the
 /// HyperFrames *technical* contract. This does NOT generate visuals, layouts or
 /// templates: every creative decision stays in the model's HTML/CSS/JS. We only
@@ -1565,6 +1593,16 @@ async fn execute_skill_tool(
                         mark_skill_loaded(ctx.workflow_id, id);
                         format!("## Skill {id}\n\n{body}")
                     }
+                    Err(error) => format!("❌ {error}"),
+                },
+            )
+        }
+        "load_skill_file" => {
+            let id = args.get("id").and_then(|v| v.as_str()).unwrap_or("");
+            let path = args.get("path").and_then(|v| v.as_str()).unwrap_or("");
+            Some(
+                match crate::services::skill_registry::load_skill_file(id, path) {
+                    Ok(body) => format!("## Skill file {id}/{path}\n\n{body}"),
                     Err(error) => format!("❌ {error}"),
                 },
             )
@@ -23090,6 +23128,7 @@ async fn execute_hyperframes_render_with_state_claude(
     // Owner policy: every media asset must be stored in a cloud bucket.
     let html = cloudify_composition_media(&html, ctx).await;
     let resolution = args.get("resolution").and_then(|v| v.as_str());
+    let html = enforce_canvas(&html, resolution);
 
     // CONTENT-ADDRESSED IDEMPOTENCY: a workflow can render MANY compositions
     // (one per scene). Keying the cache by stage only ("render") made every
@@ -23267,6 +23306,7 @@ async fn execute_hyperframes_render_with_state_gemini(
     // Owner policy: every media asset must be stored in a cloud bucket.
     let html = cloudify_composition_media(&html, ctx).await;
     let resolution = args.get("resolution").and_then(|v| v.as_str());
+    let html = enforce_canvas(&html, resolution);
 
     // Content-addressed cache (see Claude twin): one cache entry per distinct
     // HTML composition, not one per workflow.

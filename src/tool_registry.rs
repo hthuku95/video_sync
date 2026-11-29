@@ -106,6 +106,7 @@ impl ToolRegistry {
                 declarations.push(Self::list_skills_tool());
                 declarations.push(Self::load_skill_tool());
                 declarations.push(Self::search_skills_tool());
+                declarations.push(Self::load_skill_file_tool());
                 let contract = Self::completion_contract(profile);
                 let mandatory: BTreeSet<&str> =
                     contract.mandatory_tool_names.iter().copied().collect();
@@ -556,6 +557,27 @@ impl ToolRegistry {
                 param_type: "object".to_string(),
                 properties: props,
                 required: vec!["query".to_string()],
+            },
+        }
+    }
+
+    fn load_skill_file_tool() -> FunctionDeclaration {
+        let mut props = HashMap::new();
+        props.insert(
+            "id".to_string(),
+            gemini_property("string", "Skill id from list_skills."),
+        );
+        props.insert(
+            "path".to_string(),
+            gemini_property("string", "Relative path inside the skill directory, e.g. 'references/composition-patterns.md'."),
+        );
+        FunctionDeclaration {
+            name: "load_skill_file".to_string(),
+            description: "Read a referenced guide/script/template from a loaded skill. Skills point to references you must read before authoring a composition.".to_string(),
+            parameters: Parameters {
+                param_type: "object".to_string(),
+                properties: props,
+                required: vec!["id".to_string(), "path".to_string()],
             },
         }
     }

@@ -218,6 +218,35 @@ pub async fn load_skill(id: &str, pool: &PgPool) -> Result<String, String> {
     Ok(out)
 }
 
+/// Read a supporting file from a vendored skill's own directory. Paths are
+/// confined to that skill directory — no arbitrary filesystem access.
+pub fn load_skill_file(id: &str, relative: &str) -> Result<String, String> {
+    let descriptor = discover_file_skills()
+        .into_iter()
+        .find(|skill| skill.id == id)
+        .ok_or_else(|| format!("unknown skill '{id}'"))?;
+    let base = descriptor
+        .path
+        .parent()
+        .ok_or_else(|| format!("skill '{id}' has no directory"))?;
+    let candidate = base.join(relative);
+    let base_canonical = base
+        .canonicalize()
+        .map_err(|e| format!("skill directory unavailable: {e}"))?;
+    let file_canonical = candidate
+        .canonicalize()
+        .map_err(|e| format!("skill file '{relative}' not found: {e}"))?;
+    if !file_canonical.starts_with(&base_canonical) {
+        return Err("skill file path escapes the skill directory".to_string());
+    }
+    let text = std::fs::read_to_string(&file_canonical)
+        .map_err(|e| format!("failed to read skill file: {e}"))?;
+    if text.len() > MAX_SKILL_BODY_CHARS {
+        return Ok(text[..MAX_SKILL_BODY_CHARS].to_string());
+    }
+    Ok(text)
+}
+
 /// Rank learned skills for the current brief. PostgreSQL supplies scope
 /// filtering; when Voyage + Qdrant are configured, semantic similarity narrows
 /// the set further. Falls back to textual matching otherwise.
