@@ -226,37 +226,40 @@ fn normalize_hyperframes_html(html: &str, workflow_id: Option<uuid::Uuid>) -> St
     out
 }
 
-/// Bounded render budget per workflow. Prevents the 50+ render loops observed
-/// when `review_video` keeps rejecting otherwise usable frames.
-static RENDER_BUDGET: LazyLock<Mutex<HashMap<(uuid::Uuid, i64), usize>>> =
-    LazyLock::new(|| Mutex::new(HashMap::new()));
-
-async fn render_budget_exceeded(ctx: &ToolExecutionContext, html: &str) -> bool {
+/// The render budget must never fake success. The old counter lived in process
+/// memory and counted *attempts*, so after 6 calls it returned a
+/// "RENDER_BUDGET_EXCEEDED" string that the orchestrator treated as success and
+/// moved to mux with zero saved videos — the final artifact was narration only.
+/// Count only renders that actually produced a cloud artifact, and when the
+/// ceiling is reached hand the agent the real URLs so it can finish honestly.
+async fn render_budget_exceeded(ctx: &ToolExecutionContext) -> Option<String> {
     let Some(wid) = ctx.workflow_id else {
-        return false;
+        return None;
     };
-    // Scope the budget to the current pipeline attempt. The pipeline records
-    // an "Attempt N of 5" event per retry, so a QA-rejected render gets a fresh
-    // budget on the next attempt and can actually be repaired.
-    let attempt: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM app_workflow_events
-          WHERE workflow_id = $1 AND message LIKE 'Attempt % of %'",
+    let urls: Vec<String> = sqlx::query_scalar(
+        "SELECT storage_url FROM workflow_artifacts
+          WHERE workflow_id = $1 AND artifact_type = 'video_url'
+            AND storage_url IS NOT NULL AND stage LIKE 'render:%'
+          ORDER BY created_at DESC",
     )
     .bind(wid)
-    .fetch_one(&ctx.app_state.db_pool)
+    .fetch_all(&ctx.app_state.db_pool)
     .await
-    .unwrap_or(1)
-    .max(1);
-    let _ = html; // clip count removed: one composition render per scene is enough
-    // Hard ceiling of 6 real renders per attempt ends the observed 10-50 loops.
-    let limit = 6usize;
-    let mut map = match RENDER_BUDGET.lock() {
-        Ok(m) => m,
-        Err(_) => return false,
-    };
-    let used = map.entry((wid, attempt)).or_insert(0);
-    *used += 1;
-    *used > limit
+    .unwrap_or_default();
+    if urls.len() < 12 {
+        return None;
+    }
+    let mut message = format!(
+        "✅ Render ceiling reached — {} scenes are already rendered. Use them; do NOT render again.\n",
+        urls.len()
+    );
+    for url in urls.iter().take(12) {
+        message.push_str(&format!("- {url}\n"));
+    }
+    message.push_str(
+        "NEXT: call add_audio with the most recent URL as input_file, narration.mp3 as audio_file, then review_video and submit_final_answer.",
+    );
+    Some(message)
 }
 
 /// HyperFrames composition contract gate. The framework ONLY renders timed
@@ -23415,11 +23418,8 @@ async fn execute_hyperframes_render_with_state_claude(
             crate::hyperframes_client::HyperFramesClient::new(base_url)
         }
     };
-    if render_budget_exceeded(ctx, &html).await {
-        return "RENDER_BUDGET_EXCEEDED: you have used the maximum renders for this workflow. \
-                Do NOT call hyperframes_render again. Use the most recent rendered video URL, \
-                call add_audio with narration if needed, then submit_final_answer with the .mp4 now."
-            .to_string();
+    if let Some(message) = render_budget_exceeded(ctx).await {
+        return message;
     }
     match client.render_html(&html, resolution, filename, 1800).await {
         Ok(local_path) => {
@@ -23578,11 +23578,8 @@ async fn execute_hyperframes_render_with_state_gemini(
             crate::hyperframes_client::HyperFramesClient::new(base_url)
         }
     };
-    if render_budget_exceeded(ctx, &html).await {
-        return "RENDER_BUDGET_EXCEEDED: you have used the maximum renders for this workflow. \
-                Do NOT call hyperframes_render again. Use the most recent rendered video URL, \
-                call add_audio with narration if needed, then submit_final_answer with the .mp4 now."
-            .to_string();
+    if let Some(message) = render_budget_exceeded(ctx).await {
+        return message;
     }
     match client.render_html(&html, resolution, filename, 1800).await {
         Ok(local_path) => {
