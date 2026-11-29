@@ -1953,6 +1953,13 @@ async fn execute_tool_claude_with_context_inner(
     if name == "manim_execute_script" {
         return "manim_execute_script is PERMANENTLY DISABLED on this deployment (no BlenderMCP backend). Do NOT retry. Convert your scene to an HTML/CSS composition and call hyperframes_render directly.".to_string();
     }
+    // add_audio must recover the deterministic render artifacts when the model
+    // passes a guessed local filename instead of the cloud URL we returned.
+    if name == "add_audio" {
+        let result = execute_add_audio_with_state_claude(args, ctx).await;
+        return finalize_special_tool_result_value(name, args, result, ctx).await;
+    }
+
     // HyperFrames CPU rendering (needs ctx for AppState client + R2 upload)
     if name == "hyperframes_render" {
         let result = execute_hyperframes_render_with_state_claude(args, ctx).await;
@@ -2196,6 +2203,13 @@ async fn execute_tool_gemini_with_context_inner(
     if name == "manim_execute_script" {
         return "manim_execute_script is PERMANENTLY DISABLED. Do NOT retry. Use hyperframes_render with an HTML/CSS composition instead.".to_string();
     }
+    // add_audio must recover the deterministic render artifacts when the model
+    // passes a guessed local filename instead of the cloud URL we returned.
+    if name == "add_audio" {
+        let result = execute_add_audio_with_state_gemini(args, ctx).await;
+        return finalize_special_tool_result_gemini(name, args, result, ctx).await;
+    }
+
     // HyperFrames CPU rendering (needs ctx for AppState client + R2 upload)
     if name == "hyperframes_render" {
         let result = execute_hyperframes_render_with_state_gemini(args, ctx).await;
@@ -3551,6 +3565,92 @@ fn resolve_local_path(path: &str) -> String {
             path.to_string()
         }
     }
+}
+
+/// The model often passes a guessed local filename to add_audio even though
+/// hyperframes_render returns a cloud URL per scene. Recover deterministically:
+/// stitch every rendered scene of this workflow in creation order, then mux.
+async fn resolve_add_audio_input(input: &str, ctx: &ToolExecutionContext) -> Result<String, String> {
+    let resolved = resolve_local_path(input);
+    if Path::new(&resolved).exists()
+        && std::fs::metadata(&resolved).map(|m| m.len() > 10_000).unwrap_or(false)
+    {
+        return Ok(resolved);
+    }
+    let Some(wid) = ctx.workflow_id else {
+        return Err(format!("input file does not exist: {input}"));
+    };
+    let urls: Vec<String> = sqlx::query_scalar(
+        "SELECT storage_url FROM workflow_artifacts
+          WHERE workflow_id = $1 AND artifact_type = 'video_url'
+            AND storage_url IS NOT NULL
+          ORDER BY created_at ASC, stage ASC",
+    )
+    .bind(wid)
+    .fetch_all(&ctx.app_state.db_pool)
+    .await
+    .map_err(|e| format!("failed to load rendered scenes: {e}"))?;
+    let mut clips = Vec::new();
+    for url in urls {
+        if !presigned_url_alive(&url) {
+            continue;
+        }
+        let local = resolve_local_path(&url);
+        if Path::new(&local).exists()
+            && std::fs::metadata(&local).map(|m| m.len() > 10_000).unwrap_or(false)
+            && !clips.contains(&local)
+        {
+            clips.push(local);
+        }
+    }
+    if clips.is_empty() {
+        return Err(format!(
+            "input file does not exist and no rendered scene is available: {input}"
+        ));
+    }
+    if clips.len() == 1 {
+        tracing::warn!(workflow_id = %wid, "add_audio recovered the only rendered scene as input");
+        return Ok(clips.remove(0));
+    }
+    let merged = format!("/tmp/vs_dl/agentic_{wid}_scenes_merged.mp4");
+    crate::core::merge_videos(&clips, &merged).map_err(|e| format!("scene merge failed: {e}"))?;
+    tracing::warn!(workflow_id = %wid, clips = clips.len(), "add_audio recovered by stitching rendered scenes");
+    Ok(merged)
+}
+
+async fn execute_add_audio_with_state_claude(
+    args: &Value,
+    ctx: &ToolExecutionContext,
+) -> String {
+    let input_raw = args["input_file"].as_str().unwrap_or("");
+    let input = match resolve_add_audio_input(input_raw, ctx).await {
+        Ok(path) => path,
+        Err(error) => return format!("add_audio failed: {error}"),
+    };
+    let output_raw = args["output_file"].as_str().unwrap_or("");
+    let output = ensure_outputs_directory(output_raw);
+    let audio_file = resolve_local_path(args["audio_file"].as_str().unwrap_or(""));
+    crate::audio::add_audio(&input, &audio_file, &output)
+        .unwrap_or_else(|e| format!("add_audio failed: {}", e))
+}
+
+async fn execute_add_audio_with_state_gemini(
+    args: &HashMap<String, Value>,
+    ctx: &ToolExecutionContext,
+) -> String {
+    let input_raw = args.get("input_file").and_then(|v| v.as_str()).unwrap_or("");
+    let input = match resolve_add_audio_input(input_raw, ctx).await {
+        Ok(path) => path,
+        Err(error) => return format!("add_audio failed: {error}"),
+    };
+    let output = ensure_outputs_directory(
+        args.get("output_file").and_then(|v| v.as_str()).unwrap_or(""),
+    );
+    let audio_file = resolve_local_path(
+        args.get("audio_file").and_then(|v| v.as_str()).unwrap_or(""),
+    );
+    crate::audio::add_audio(&input, &audio_file, &output)
+        .unwrap_or_else(|e| format!("add_audio failed: {}", e))
 }
 
 fn execute_add_audio_claude(args: &Value) -> String {
