@@ -279,6 +279,24 @@ impl HyperFramesClient {
         serde_json::from_str(&text).map_err(|e| format!("HyperFrames catalog parse failed: {e}"))
     }
 
+    /// Install a named registry item in a throwaway project and return its
+    /// source files. The agent adapts the snippet into the composition.
+    pub async fn add_block(&self, name: &str) -> Result<Value, String> {
+        let resp = self
+            .client
+            .post(format!("{}/add", self.base_url))
+            .json(&serde_json::json!({ "name": name }))
+            .send()
+            .await
+            .map_err(|e| format!("HyperFrames add failed: {e}"))?;
+        let status = resp.status();
+        let text = resp.text().await.unwrap_or_default();
+        if !status.is_success() {
+            return Err(format!("HyperFrames add HTTP {status}: {text}"));
+        }
+        serde_json::from_str(&text).map_err(|e| format!("HyperFrames add parse failed: {e}"))
+    }
+
     /// Transient site capture. Files are returned as base64 so the caller can
     /// upload them to our cloud bucket — nothing stays on the app server.
     pub async fn capture(&self, url: &str) -> Result<Value, String> {

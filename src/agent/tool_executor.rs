@@ -1617,6 +1617,33 @@ async fn execute_skill_tool(
                 Err(error) => Some(format!("❌ {error}")),
             }
         }
+        "hyperframes_add_block" => {
+            let hf = match ctx.app_state.hyperframes_client.as_ref() {
+                Some(client) => client,
+                None => return Some("❌ HyperFrames client not configured".to_string()),
+            };
+            let name = args.get("name").and_then(|v| v.as_str()).unwrap_or("");
+            match hf.add_block(name).await {
+                Ok(value) => {
+                    let mut out = format!("Installed registry item '{name}'. Adapt these sources:\n");
+                    if let Some(files) = value.get("files").and_then(|v| v.as_array()) {
+                        for file in files.iter().take(4) {
+                            let file_name = file
+                                .get("name")
+                                .and_then(|v| v.as_str())
+                                .unwrap_or("block.html");
+                            let text = file.get("text").and_then(|v| v.as_str()).unwrap_or("");
+                            out.push_str(&format!("\n--- {file_name} ---\n{text}\n"));
+                        }
+                    }
+                    if out.lines().count() <= 1 {
+                        out.push_str(value.get("output").and_then(|v| v.as_str()).unwrap_or(""));
+                    }
+                    Some(out)
+                }
+                Err(error) => Some(format!("❌ {error}")),
+            }
+        }
         "hyperframes_capture" => {
             let hf = match ctx.app_state.hyperframes_client.as_ref() {
                 Some(client) => client,

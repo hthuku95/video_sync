@@ -391,6 +391,7 @@ fn service_tool_names(scope: &str) -> Option<Vec<&'static str>> {
         "load_skill_file",
         "search_skills",
         "hyperframes_catalog",
+        "hyperframes_add_block",
         "hyperframes_capture",
     ]);
     Some(names)

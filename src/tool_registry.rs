@@ -108,6 +108,7 @@ impl ToolRegistry {
                 declarations.push(Self::search_skills_tool());
                 declarations.push(Self::hyperframes_catalog_tool());
                 declarations.push(Self::hyperframes_capture_tool());
+                declarations.push(Self::hyperframes_add_block_tool());
                 declarations.push(Self::load_skill_file_tool());
                 let contract = Self::completion_contract(profile);
                 let mandatory: BTreeSet<&str> =
@@ -608,6 +609,26 @@ impl ToolRegistry {
                 param_type: "object".to_string(),
                 properties: props,
                 required: vec!["query".to_string()],
+            },
+        }
+    }
+
+    fn hyperframes_add_block_tool() -> FunctionDeclaration {
+        let mut props = HashMap::new();
+        props.insert(
+            "name".to_string(),
+            gemini_property(
+                "string",
+                "Exact registry item name returned by hyperframes_catalog, e.g. 'data-chart'.",
+            ),
+        );
+        FunctionDeclaration {
+            name: "hyperframes_add_block".to_string(),
+            description: "Install a named registry block/component and return its source so you can adapt it into your composition. Use after hyperframes_catalog, never hand-author a named effect.".to_string(),
+            parameters: Parameters {
+                param_type: "object".to_string(),
+                properties: props,
+                required: vec!["name".to_string()],
             },
         }
     }
