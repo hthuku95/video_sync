@@ -100,6 +100,22 @@ fn hf_deterministic_scripts(html: &str) -> String {
     out
 }
 
+/// Owner policy: no media may live in a data URI. Models frequently add a
+/// 3%-opacity SVG grain/noise texture as a CSS `url("data:...")`. Strip those
+/// declarations before the landing-page gate so the gate judges the real
+/// product image instead of rejecting an otherwise valid composition.
+fn hf_strip_data_uri_css(html: &str) -> String {
+    if !html.to_ascii_lowercase().contains("data:") {
+        return html.to_string();
+    }
+    let Ok(re) =
+        regex::Regex::new(r#"(?i)url\(\s*(?:"data:[^"]*"|'data:[^']*'|data:[^)\s]*)\s*\)"#)
+    else {
+        return html.to_string();
+    };
+    re.replace_all(html, "none").to_string()
+}
+
 /// Standalone-HTML safety net: if the model references `var(--bg)`/`var(--fg)`
 /// but never defines them, inject readable defaults. Composition authoring gets
 /// the richer palette-derived variables from `assemble_composition`.
@@ -23742,6 +23758,7 @@ async fn execute_hyperframes_render_with_state_claude(
     // Deterministic + seek-safe: replace wall-clock randomness and ensure the
     // GSAP/Three runtime is present before the CLI check sees the document.
     let html = hf_default_css_vars(&html);
+    let html = hf_strip_data_uri_css(&html);
     let html = hf_deterministic_scripts(&html);
     let html = hf_ensure_runtime_scripts(&html);
     if let Some(error) = landing_page_media_gate(&html, ctx).await {
@@ -23935,6 +23952,7 @@ async fn execute_hyperframes_render_with_state_gemini(
     // Deterministic + seek-safe: replace wall-clock randomness and ensure the
     // GSAP/Three runtime is present before the CLI check sees the document.
     let html = hf_default_css_vars(&html);
+    let html = hf_strip_data_uri_css(&html);
     let html = hf_deterministic_scripts(&html);
     let html = hf_ensure_runtime_scripts(&html);
     if let Some(error) = landing_page_media_gate(&html, ctx).await {
