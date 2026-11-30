@@ -925,6 +925,54 @@ async fn service_tool_deny(tool_name: &str, ctx: &ToolExecutionContext) -> Optio
     ))
 }
 
+/// Landing-page samples must show the prospect's actual product, not just
+/// typography or a particle field. Capture is a real tool that uploads site
+/// screenshots to cloud storage; when the model skips it, the render is
+/// rejected here instead of producing a beautiful but irrelevant text card.
+async fn landing_page_media_gate(html: &str, ctx: &ToolExecutionContext) -> Option<String> {
+    let wid = ctx.workflow_id?;
+    let row: Option<(Option<String>, Option<String>)> = sqlx::query_as(
+        "SELECT metadata->>'service_slug', metadata->>'service_type' \
+         FROM app_workflows WHERE id = $1",
+    )
+    .bind(wid)
+    .fetch_optional(&ctx.app_state.db_pool)
+    .await
+    .ok()
+    .flatten();
+    let (slug, stype) = row?;
+    let normalized = slug
+        .as_deref()
+        .filter(|s| !s.is_empty())
+        .or(stype.as_deref())
+        .unwrap_or("");
+    if normalized.is_empty() {
+        return None;
+    }
+    if crate::services::agentic_service_pipeline::ServiceType::from_normalized(normalized)
+        != crate::services::agentic_service_pipeline::ServiceType::LandingPage
+    {
+        return None;
+    }
+    let lower = html.to_ascii_lowercase();
+    if lower.contains("src=\"data:") || lower.contains("url(data:") {
+        return Some(
+            "❌ hyperframes_render REJECTED: data URIs are not allowed. Call hyperframes_capture(url) and use the returned cloud image URLs in the composition."
+                .to_string(),
+        );
+    }
+    let has_img = lower.contains("<img") || lower.contains("<video") || lower.contains("<image");
+    let has_bg = (lower.contains("background-image") || lower.contains("background:"))
+        && lower.contains("url(");
+    if has_img || has_bg {
+        return None;
+    }
+    Some(
+        "❌ hyperframes_render REJECTED: landing-page samples must include the prospect's real hero or product screenshot. Call hyperframes_capture(\"<prospect url>\") first, then use one of the returned cloud image URLs in an <img> or CSS background. A typography-only or particles-only composition is not acceptable for this service. Rebuild with the product visual and call hyperframes_render again."
+            .to_string(),
+    )
+}
+
 /// Blender is only usable on a GPU-backed deployment. The CPU media node has
 /// the renderer installed, so reachability is not the right signal; this is an
 /// explicit owner switch. Default: off.
@@ -23678,6 +23726,9 @@ async fn execute_hyperframes_render_with_state_claude(
     let html = hf_default_css_vars(&html);
     let html = hf_deterministic_scripts(&html);
     let html = hf_ensure_runtime_scripts(&html);
+    if let Some(error) = landing_page_media_gate(&html, ctx).await {
+        return error;
+    }
     if let Some(error) = hyperframes_contract_error(&html) {
         return error;
     }
@@ -23868,6 +23919,9 @@ async fn execute_hyperframes_render_with_state_gemini(
     let html = hf_default_css_vars(&html);
     let html = hf_deterministic_scripts(&html);
     let html = hf_ensure_runtime_scripts(&html);
+    if let Some(error) = landing_page_media_gate(&html, ctx).await {
+        return error;
+    }
     if let Some(error) = hyperframes_contract_error(&html) {
         return error;
     }
