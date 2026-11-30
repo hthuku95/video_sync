@@ -13,6 +13,233 @@ use std::time::Duration;
 use tokio::fs::File;
 use tokio::io::AsyncWriteExt;
 
+/// HyperFrames needs the runtime libraries present in the document. The model
+/// authors the scene, but the envelope owns the plumbing — including GSAP,
+/// Three.js and a seek-safe deterministic clock. Without these, the CLI check
+/// fails with `missing_gsap_script` / `missing_three_script`.
+const HF_GSAP_CDN: &str = "https://cdn.jsdelivr.net/npm/gsap@3.14.2/dist/gsap.min.js";
+const HF_THREE_CDN: &str = "https://cdn.jsdelivr.net/npm/three@0.147.0/build/three.min.js";
+
+/// Deterministic browser shim injected before the model's script:
+/// - `Math.random()` → an index-seeded LCG (`__hfRand`)
+/// - `performance.now()` / `Date.now()` → timeline time (`__hfNowMs`)
+/// - `requestAnimationFrame` / `setAnimationLoop` → a seek-driven callback queue
+///   (`__hfRaf`) so Three.js renders exactly the requested frame, not wall clock.
+/// This is framework plumbing only; it makes no visual decisions.
+fn hf_runtime_shim() -> &'static str {
+    r#"<script>
+window.__hfNowValue=window.__hfNowValue||0;
+window.__hfRand=window.__hfRand||(function(){var s=1337;return function(){s=(s*1664525+1013904223)>>>0;return s/4294967296;};})();
+window.__hfNowMs=function(){return (window.__hfNowValue||0)*1000;};
+window.__hfRafQueue=window.__hfRafQueue||[];
+window.__hfRaf=function(cb){if(typeof cb==='function'&&window.__hfRafQueue.indexOf(cb)===-1){window.__hfRafQueue.push(cb);}};
+window.__hfSeekRender=function(t){window.__hfNowValue=t||0;window.__hfRafQueue.slice().forEach(function(cb){try{cb(window.__hfNowValue);}catch(e){}});};
+window.addEventListener('hf-seek',function(e){window.__hfSeekRender((e.detail&&e.detail.time)||0);});
+</script>"#
+}
+
+/// Rewrite non-deterministic constructs inside one inline script. HyperFrames
+/// lints these as errors because a wall-clock render differs from a seek.
+fn hf_sanitize_script_body(js: &str) -> String {
+    let mut out = js.to_string();
+    out = out.replace("Math.random", "__hfRand");
+    out = out.replace("performance.now", "__hfNowMs");
+    out = out.replace("Date.now", "__hfNowMs");
+    out = out.replace("requestAnimationFrame", "__hfRaf");
+    // renderer.setAnimationLoop(cb) is a wall-clock loop; route it through the
+    // same seek-driven callback registry.
+    if let Ok(re) = regex::Regex::new(r"\b[A-Za-z_$][A-Za-z0-9_$]*\.setAnimationLoop\s*\(") {
+        out = re.replace_all(&out, "__hfRaf(").to_string();
+    }
+    // Animating letterSpacing triggers layout/reflow and is rejected by lint.
+    // Removing the tween property keeps the entrance motion seek-safe; the
+    // element's static CSS letter-spacing still applies.
+    if let Ok(re) = regex::Regex::new(r#"(?i)letterSpacing\s*:\s*("[^"]*"|'[^']*'|[^,}\n]+)\s*,?"#)
+    {
+        out = re.replace_all(&out, "").to_string();
+    }
+    // Infinite repeats never settle inside a finite composition window.
+    if let Ok(re) = regex::Regex::new(r"(?i)repeat\s*:\s*-1") {
+        out = re.replace_all(&out, "repeat: 0").to_string();
+    }
+    out
+}
+
+/// Apply the deterministic rewrite to every inline <script> block while
+/// leaving external/CDN scripts untouched.
+fn hf_deterministic_scripts(html: &str) -> String {
+    let mut out = String::with_capacity(html.len());
+    let mut rest = html;
+    loop {
+        let lower = rest.to_ascii_lowercase();
+        let Some(start) = lower.find("<script") else {
+            out.push_str(rest);
+            break;
+        };
+        let Some(open_end_rel) = rest[start..].find('>') else {
+            out.push_str(rest);
+            break;
+        };
+        let open_end = start + open_end_rel + 1;
+        out.push_str(&rest[..open_end]);
+        let open_tag = &rest[start..open_end];
+        let inner_lower = rest[open_end..].to_ascii_lowercase();
+        let Some(close_rel) = inner_lower.find("</script>") else {
+            out.push_str(&rest[open_end..]);
+            break;
+        };
+        let close = open_end + close_rel;
+        let inner = &rest[open_end..close];
+        if open_tag.to_ascii_lowercase().contains("src=") {
+            out.push_str(inner);
+        } else {
+            out.push_str(&hf_sanitize_script_body(inner));
+        }
+        rest = &rest[close..];
+    }
+    out
+}
+
+/// Standalone-HTML safety net: if the model references `var(--bg)`/`var(--fg)`
+/// but never defines them, inject readable defaults. Composition authoring gets
+/// the richer palette-derived variables from `assemble_composition`.
+fn hf_default_css_vars(html: &str) -> String {
+    let lower = html.to_ascii_lowercase();
+    let uses_bg = lower.contains("var(--bg)") || lower.contains("var(--background)");
+    let uses_fg = lower.contains("var(--fg)") || lower.contains("var(--text)");
+    let has_bg = lower.contains("--bg:") || lower.contains("--background:");
+    let has_fg = lower.contains("--fg:") || lower.contains("--text:");
+    if (!uses_bg || has_bg) && (!uses_fg || has_fg) {
+        return html.to_string();
+    }
+    let mut vars = String::new();
+    if uses_bg && !has_bg {
+        vars.push_str("--bg:#0B0B0F;--background:#0B0B0F;");
+    }
+    if uses_fg && !has_fg {
+        vars.push_str("--fg:#F7F7F5;--text:#F7F7F5;");
+    }
+    if vars.is_empty() {
+        return html.to_string();
+    }
+    let style = format!("<style>:root{{{vars}}}</style>");
+    let mut out = html.to_string();
+    if let Some(pos) = out.to_ascii_lowercase().find("<head") {
+        if let Some(end) = out[pos..].find('>') {
+            out.insert_str(pos + end + 1, &style);
+        }
+    } else {
+        out.insert_str(0, &style);
+    }
+    out
+}
+
+/// Ensure the runtime libraries and deterministic shim exist in the document.
+/// Idempotent: a model-authored CDN tag is respected rather than duplicated.
+fn hf_ensure_runtime_scripts(html: &str) -> String {
+    let lower = html.to_ascii_lowercase();
+    let mut inject = String::new();
+    let uses_gsap = lower.contains("gsap") || lower.contains("__timelines");
+    let uses_three = lower.contains("three.")
+        || lower.contains("three/")
+        || lower.contains("webglrenderer")
+        || lower.contains("three.min.js");
+    if uses_gsap && !lower.contains("gsap.min.js") && !lower.contains("gsap@") {
+        inject.push_str(&format!("<script src=\"{HF_GSAP_CDN}\"></script>"));
+    }
+    if uses_three
+        && !lower.contains("three.min.js")
+        && !lower.contains("three@")
+        && !lower.contains("three.module")
+    {
+        inject.push_str(&format!("<script src=\"{HF_THREE_CDN}\"></script>"));
+    }
+    inject.push_str(hf_runtime_shim());
+
+    let mut out = html.to_string();
+    if let Some(pos) = out.to_ascii_lowercase().find("<head") {
+        if let Some(end) = out[pos..].find('>') {
+            out.insert_str(pos + end + 1, &inject);
+        }
+    } else if let Some(pos) = out.to_ascii_lowercase().find("<body") {
+        out.insert_str(pos, &inject);
+    } else {
+        out.insert_str(0, &inject);
+    }
+
+    // Render frame 0 after the model's script has registered its callbacks.
+    let seek = "<script>try{window.__hfSeekRender(window.__hfThreeTime||0);}catch(e){}</script>";
+    if let Some(pos) = out.to_ascii_lowercase().rfind("</body>") {
+        out.insert_str(pos, seek);
+    } else {
+        out.push_str(seek);
+    }
+    out
+}
+
+/// Pick readable ink for a palette background using relative luminance.
+/// A near-white page gets dark text; a dark page gets light text. This is a
+/// safety net for model CSS that references `var(--fg)` without defining it.
+fn hf_contrast_ink(bg: &str) -> &'static str {
+    let h = bg.trim().trim_start_matches('#');
+    let nib = |s: &str| u8::from_str_radix(s, 16).ok();
+    let rgb = if h.len() == 3 {
+        Some((
+            nib(&h[0..1]).map(|v| v * 17),
+            nib(&h[1..2]).map(|v| v * 17),
+            nib(&h[2..3]).map(|v| v * 17),
+        ))
+    } else if h.len() >= 6 {
+        Some((nib(&h[0..2]), nib(&h[2..4]), nib(&h[4..6])))
+    } else {
+        None
+    };
+    let (r, g, b) = match rgb {
+        Some((Some(r), Some(g), Some(b))) => (r, g, b),
+        _ => return "#F7F7F5",
+    };
+    let lin = |c: u8| {
+        let v = c as f64 / 255.0;
+        if v <= 0.04045 {
+            v / 12.92
+        } else {
+            ((v + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    let lum = 0.2126 * lin(r) + 0.7152 * lin(g) + 0.0722 * lin(b);
+    if lum > 0.5 {
+        "#111111"
+    } else {
+        "#F7F7F5"
+    }
+}
+
+/// Define the palette's background/ink as CSS variables *before* the model's
+/// global CSS. Models routinely write `background: var(--bg)` or
+/// `color: var(--fg)` but only supply the raw palette, which renders
+/// white-on-white (or black-on-black). The model's own `:root` rules still
+/// override these defaults.
+fn hf_palette_css(bg: &str, comp: &Value) -> String {
+    let ink = hf_contrast_ink(bg);
+    let muted = if ink == "#111111" {
+        "rgba(17,17,17,0.70)"
+    } else {
+        "rgba(247,247,245,0.70)"
+    };
+    let mut css = format!(
+        "--bg:{bg};--background:{bg};--base:{bg};--surface:{bg};\
+         --fg:{ink};--text:{ink};--foreground:{ink};--ink:{ink};--muted:{muted};"
+    );
+    if let Some(accent) = comp
+        .get("palette")
+        .and_then(|p| p.get("accent"))
+        .and_then(|v| v.as_str())
+    {
+        css.push_str(&format!("--accent:{accent};"));
+    }
+    css
+}
+
 /// Assemble a HyperFrames document from LLM-authored *fragments*. The model
 /// supplies its own CSS, scene HTML and GSAP timeline JS; this function only
 /// places them in the technical envelope HyperFrames requires. It makes NO
@@ -47,19 +274,17 @@ fn assemble_composition(comp: &Value, wid: Option<uuid::Uuid>) -> Result<String,
         .and_then(|v| v.as_str())
         .unwrap_or("#0B0B0F");
     let segment = duration / scenes.len() as f64;
+    let palette_css = hf_palette_css(bg, comp);
 
     let mut html = format!(
-        "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><style>html,body{{margin:0;width:100%;height:100%;background:{bg}}}#composition-root{{width:100%;height:100%;position:relative}}{global_css}</style></head><body><div id=\"composition-root\" data-composition-id=\"{id}\" data-duration=\"{duration:.3}\">"
+        "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><style>html,body{{margin:0;width:100%;height:100%;background:{bg}}}#composition-root{{width:100%;height:100%;position:relative}}:root{{{palette_css}}}</style><style>{global_css}</style></head><body><div id=\"composition-root\" data-composition-id=\"{id}\" data-duration=\"{duration:.3}\">"
     );
     for (index, scene) in scenes.iter().enumerate() {
         let markup = scene
             .get("html")
             .and_then(|v| v.as_str())
             .ok_or_else(|| format!("❌ composition.scenes[{index}].html is required"))?;
-        let css = scene
-            .get("css")
-            .and_then(|v| v.as_str())
-            .unwrap_or("");
+        let css = scene.get("css").and_then(|v| v.as_str()).unwrap_or("");
         let start = scene
             .get("start")
             .and_then(|v| v.as_f64())
@@ -74,7 +299,8 @@ fn assemble_composition(comp: &Value, wid: Option<uuid::Uuid>) -> Result<String,
             html.push_str(&format!("<style>{css}</style>{markup}"));
         } else {
             html.push_str(&format!(
-                "<style>{css}</style><div class=\"clip\" data-start=\"{start:.3}\" data-duration=\"{scene_duration:.3}\" style=\"position:absolute;inset:0\">{markup}</div>"
+                "<style>{css}</style><div id=\"scene-{scene_index}\" class=\"clip\" data-start=\"{start:.3}\" data-duration=\"{scene_duration:.3}\" style=\"position:absolute;inset:0\">{markup}</div>",
+                scene_index = index + 1
             ));
         }
     }
@@ -142,11 +368,10 @@ fn normalize_hyperframes_html(html: &str, workflow_id: Option<uuid::Uuid>) -> St
     let mut out = html.to_string();
 
     // 1. Root element: first element after <body>, or the first <div>.
-    let body_end = out.to_ascii_lowercase().find("<body").and_then(|p| {
-        out[p..]
-            .find('>')
-            .map(|e| p + e + 1)
-    });
+    let body_end = out
+        .to_ascii_lowercase()
+        .find("<body")
+        .and_then(|p| out[p..].find('>').map(|e| p + e + 1));
     let root_start = body_end
         .and_then(|p| out[p..].find('<').map(|r| p + r))
         .or_else(|| out.find("<div"));
@@ -183,12 +408,16 @@ fn normalize_hyperframes_html(html: &str, workflow_id: Option<uuid::Uuid>) -> St
     let segment = duration / scene_count as f64;
     let mut index = 0usize;
     let mut search = 0usize;
-    while let Some(rel) = out[search..].to_ascii_lowercase().find("class=\"scene")
+    while let Some(rel) = out[search..]
+        .to_ascii_lowercase()
+        .find("class=\"scene")
         .or_else(|| out[search..].to_ascii_lowercase().find("class=\"slide"))
         .or_else(|| out[search..].to_ascii_lowercase().find("class=\"clip"))
     {
         let start = search + rel;
-        let Some(tag_end_rel) = out[start..].find('>') else { break };
+        let Some(tag_end_rel) = out[start..].find('>') else {
+            break;
+        };
         let tag_end = start + tag_end_rel;
         let mut tag = out[start..=tag_end].to_string();
         if !tag.contains("clip") {
@@ -284,25 +513,23 @@ fn hyperframes_contract_error(html: &str) -> Option<String> {
     if !html.contains("window.__timelines") {
         missing.push("window.__timelines registration of one paused gsap.timeline");
     }
-    let scene_count = html.matches("class=\"clip\"").count()
-        + html.matches("class='clip'").count();
-    if scene_count < 2 {
-        missing.push("at least 2 timed scenes (class=\"clip\" with data-start/data-duration)");
-    }
-    // A text-only composition is a quality failure even when timing is valid.
-    let lower = html.to_ascii_lowercase();
-    let has_media = ["<img", "<video", "<canvas", "createasset", "three", "polyfork", "gltfloader", "lottie"]
-        .iter()
-        .any(|marker| lower.contains(marker));
-    if !has_media {
-        missing.push("real media or 3D: an <img>/<video>/<canvas> element or a three.js/Polyfork (createAsset) import");
-    }
+    // Pure CSS/SVG typography and motion graphics are legitimate. The old gate
+    // required real media and ≥2 scenes, which rejected good kinetic-type
+    // work; the shim's lint, snapshot review and flat-frame QA catch blank
+    // output instead.
     // A minimal HTML that only satisfies the structural checks is still a
     // quality failure. Reject debug/placeholder compositions explicitly.
     let lower_html = html.to_ascii_lowercase();
-    if ["scene 1 -", "scene 2 -", "lorem ipsum", "placeholder", "test composition", "hello world"]
-        .iter()
-        .any(|needle| lower_html.contains(needle))
+    if [
+        "scene 1 -",
+        "scene 2 -",
+        "lorem ipsum",
+        "placeholder",
+        "test composition",
+        "hello world",
+    ]
+    .iter()
+    .any(|needle| lower_html.contains(needle))
     {
         missing.push("real scene content — placeholder/debug text found");
     }
@@ -626,8 +853,10 @@ async fn service_tool_deny(tool_name: &str, ctx: &ToolExecutionContext) -> Optio
     }
     // Hard deny for delegating tools and manim — no metadata lookup needed.
     // These are ALWAYS disabled for landing/education sample generation.
-    if tool_name == "run_director" || tool_name == "auto_generate_video"
-        || tool_name == "generate_long_form_video" || tool_name == "manim_execute_script"
+    if tool_name == "run_director"
+        || tool_name == "auto_generate_video"
+        || tool_name == "generate_long_form_video"
+        || tool_name == "manim_execute_script"
         || tool_name.starts_with("manim_")
     {
         tracing::warn!("🚫 tool '{}' denied (delegating/manim disabled)", tool_name);
@@ -1438,9 +1667,10 @@ async fn orchestrator_gate(name: &str, ctx: &ToolExecutionContext) -> Option<Str
             // Clipping services edit existing footage — they never synthesize
             // narration or render HyperFrames HTML.
             "generate_narration" | "hyperframes_render" | "add_audio" => true,
-            "generate_clip_compilation" => {
-                !matches!(step, OrchestratorStep::ClipAnalyze | OrchestratorStep::ClipCompile)
-            }
+            "generate_clip_compilation" => !matches!(
+                step,
+                OrchestratorStep::ClipAnalyze | OrchestratorStep::ClipCompile
+            ),
             "review_video" => step != OrchestratorStep::ClipReview,
             "submit_final_answer" => step != OrchestratorStep::ClipFinal,
             _ => false,
@@ -1467,7 +1697,9 @@ async fn orchestrator_gate(name: &str, ctx: &ToolExecutionContext) -> Option<Str
 
 fn tool_succeeded(result: &str) -> bool {
     let trimmed = result.trim_start();
-    !trimmed.starts_with('❌') && !trimmed.contains("REJECTED") && !trimmed.contains("reported failure")
+    !trimmed.starts_with('❌')
+        && !trimmed.contains("REJECTED")
+        && !trimmed.contains("reported failure")
 }
 
 async fn orchestrator_record(name: &str, result: &str, ctx: &ToolExecutionContext) {
@@ -1478,11 +1710,15 @@ async fn orchestrator_record(name: &str, result: &str, ctx: &ToolExecutionContex
     let current = orchestrator_step(ctx).await;
     let next = match mode {
         OrchestratorMode::Narrative => match name {
-            "generate_video_script" if tool_succeeded(result) && current == OrchestratorStep::Script => {
+            "generate_video_script"
+                if tool_succeeded(result) && current == OrchestratorStep::Script =>
+            {
                 Some(OrchestratorStep::Narration)
             }
             "generate_narration" if tool_succeeded(result) => Some(OrchestratorStep::Render),
-            "hyperframes_render" if tool_succeeded(result) && current == OrchestratorStep::Render => {
+            "hyperframes_render"
+                if tool_succeeded(result) && current == OrchestratorStep::Render =>
+            {
                 Some(OrchestratorStep::Mux)
             }
             "add_audio" if tool_succeeded(result) && current == OrchestratorStep::Mux => {
@@ -1578,7 +1814,8 @@ async fn execute_skill_tool(
             let tag = args.get("tag").and_then(|v| v.as_str());
             match hf.catalog(query, kind, tag).await {
                 Ok(value) => {
-                    let mut out = String::from("HyperFrames registry results (query in English):\n");
+                    let mut out =
+                        String::from("HyperFrames registry results (query in English):\n");
                     let tier = value
                         .get("result")
                         .and_then(|r| r.get("tier"))
@@ -1591,14 +1828,8 @@ async fn execute_skill_tool(
                         .and_then(|v| v.as_array());
                     if let Some(results) = results {
                         for item in results.iter().take(12) {
-                            let name = item
-                                .get("name")
-                                .and_then(|v| v.as_str())
-                                .unwrap_or("");
-                            let title = item
-                                .get("title")
-                                .and_then(|v| v.as_str())
-                                .unwrap_or("");
+                            let name = item.get("name").and_then(|v| v.as_str()).unwrap_or("");
+                            let title = item.get("title").and_then(|v| v.as_str()).unwrap_or("");
                             let description = item
                                 .get("description")
                                 .and_then(|v| v.as_str())
@@ -1628,7 +1859,8 @@ async fn execute_skill_tool(
             let name = args.get("name").and_then(|v| v.as_str()).unwrap_or("");
             match hf.add_block(name).await {
                 Ok(value) => {
-                    let mut out = format!("Installed registry item '{name}'. Adapt these sources:\n");
+                    let mut out =
+                        format!("Installed registry item '{name}'. Adapt these sources:\n");
                     if let Some(files) = value.get("files").and_then(|v| v.as_array()) {
                         for file in files.iter().take(4) {
                             let file_name = file
@@ -1657,7 +1889,13 @@ async fn execute_skill_tool(
                 Ok(value) => {
                     let mut out = format!("Real site capture for {url}:\n");
                     out.push_str(
-                        &value.get("output").and_then(|v| v.as_str()).unwrap_or("").chars().take(1500).collect::<String>(),
+                        &value
+                            .get("output")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("")
+                            .chars()
+                            .take(1500)
+                            .collect::<String>(),
                     );
                     out.push_str("\nCloud assets:\n");
                     let mut uploaded = 0;
@@ -1669,7 +1907,9 @@ async fn execute_skill_tool(
                                 .unwrap_or("capture");
                             let data = file.get("data").and_then(|v| v.as_str()).unwrap_or("");
                             let bytes = match BASE64_STANDARD.decode(data) {
-                                Ok(bytes) if bytes.len() > 1_000 && bytes.len() < 3_000_000 => bytes,
+                                Ok(bytes) if bytes.len() > 1_000 && bytes.len() < 3_000_000 => {
+                                    bytes
+                                }
                                 _ => continue,
                             };
                             let base = std::path::Path::new(name)
@@ -1679,14 +1919,19 @@ async fn execute_skill_tool(
                             let safe: String = base
                                 .chars()
                                 .map(|c| {
-                                    if c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == '.' {
+                                    if c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == '.'
+                                    {
                                         c
                                     } else {
                                         '_'
                                     }
                                 })
                                 .collect();
-                            let temp = format!("/tmp/opencode/hf_capture_{}_{}", uuid::Uuid::new_v4(), safe);
+                            let temp = format!(
+                                "/tmp/opencode/hf_capture_{}_{}",
+                                uuid::Uuid::new_v4(),
+                                safe
+                            );
                             if std::fs::write(&temp, &bytes).is_err() {
                                 continue;
                             }
@@ -1711,7 +1956,11 @@ async fn execute_skill_tool(
                 out.push_str(&format!("- {}: {}\n", skill.id, skill.description));
             }
             if let Ok(learned) = crate::services::skills::get_relevant_skills(
-                &ctx.app_state.db_pool, None, None, ctx.user_id, 20,
+                &ctx.app_state.db_pool,
+                None,
+                None,
+                ctx.user_id,
+                20,
             )
             .await
             {
@@ -1728,7 +1977,8 @@ async fn execute_skill_tool(
         "load_skill" => {
             let id = args.get("id").and_then(|v| v.as_str()).unwrap_or("");
             Some(
-                match crate::services::skill_registry::load_skill(id, &ctx.app_state.db_pool).await {
+                match crate::services::skill_registry::load_skill(id, &ctx.app_state.db_pool).await
+                {
                     Ok(body) => {
                         mark_skill_loaded(ctx.workflow_id, id);
                         format!("## Skill {id}\n\n{body}")
@@ -2125,7 +2375,9 @@ async fn execute_tool_gemini_with_context_inner(
     if let Some(denied) = service_tool_deny(name, ctx).await {
         return denied;
     }
-    if let Some(result) = execute_skill_tool(name, &serde_json::to_value(args).unwrap_or_default(), ctx).await {
+    if let Some(result) =
+        execute_skill_tool(name, &serde_json::to_value(args).unwrap_or_default(), ctx).await
+    {
         return result;
     }
     // Handle special tools that need AppState access
@@ -3528,11 +3780,18 @@ fn resolve_local_path(path: &str) -> String {
     let local = format!(
         "/tmp/vs_dl/{}_{}",
         short_hash(path),
-        if safe_name.is_empty() { "downloaded" } else { &safe_name }
+        if safe_name.is_empty() {
+            "downloaded"
+        } else {
+            &safe_name
+        }
     );
     if std::path::Path::new(&local).exists() {
         // A previous failed curl may have left a zero/partial file.
-        if std::fs::metadata(&local).map(|m| m.len() > 0).unwrap_or(false) {
+        if std::fs::metadata(&local)
+            .map(|m| m.len() > 0)
+            .unwrap_or(false)
+        {
             return local;
         }
         let _ = std::fs::remove_file(&local);
@@ -3573,10 +3832,15 @@ fn resolve_local_path(path: &str) -> String {
 /// The model often passes a guessed local filename to add_audio even though
 /// hyperframes_render returns a cloud URL per scene. Recover deterministically:
 /// stitch every rendered scene of this workflow in creation order, then mux.
-async fn resolve_add_audio_input(input: &str, ctx: &ToolExecutionContext) -> Result<String, String> {
+async fn resolve_add_audio_input(
+    input: &str,
+    ctx: &ToolExecutionContext,
+) -> Result<String, String> {
     let resolved = resolve_local_path(input);
     if Path::new(&resolved).exists()
-        && std::fs::metadata(&resolved).map(|m| m.len() > 10_000).unwrap_or(false)
+        && std::fs::metadata(&resolved)
+            .map(|m| m.len() > 10_000)
+            .unwrap_or(false)
     {
         return Ok(resolved);
     }
@@ -3600,7 +3864,9 @@ async fn resolve_add_audio_input(input: &str, ctx: &ToolExecutionContext) -> Res
         }
         let local = resolve_local_path(&url);
         if Path::new(&local).exists()
-            && std::fs::metadata(&local).map(|m| m.len() > 10_000).unwrap_or(false)
+            && std::fs::metadata(&local)
+                .map(|m| m.len() > 10_000)
+                .unwrap_or(false)
             && !clips.contains(&local)
         {
             clips.push(local);
@@ -3621,10 +3887,7 @@ async fn resolve_add_audio_input(input: &str, ctx: &ToolExecutionContext) -> Res
     Ok(merged)
 }
 
-async fn execute_add_audio_with_state_claude(
-    args: &Value,
-    ctx: &ToolExecutionContext,
-) -> String {
+async fn execute_add_audio_with_state_claude(args: &Value, ctx: &ToolExecutionContext) -> String {
     let input_raw = args["input_file"].as_str().unwrap_or("");
     let input = match resolve_add_audio_input(input_raw, ctx).await {
         Ok(path) => path,
@@ -3641,16 +3904,23 @@ async fn execute_add_audio_with_state_gemini(
     args: &HashMap<String, Value>,
     ctx: &ToolExecutionContext,
 ) -> String {
-    let input_raw = args.get("input_file").and_then(|v| v.as_str()).unwrap_or("");
+    let input_raw = args
+        .get("input_file")
+        .and_then(|v| v.as_str())
+        .unwrap_or("");
     let input = match resolve_add_audio_input(input_raw, ctx).await {
         Ok(path) => path,
         Err(error) => return format!("add_audio failed: {error}"),
     };
     let output = ensure_outputs_directory(
-        args.get("output_file").and_then(|v| v.as_str()).unwrap_or(""),
+        args.get("output_file")
+            .and_then(|v| v.as_str())
+            .unwrap_or(""),
     );
     let audio_file = resolve_local_path(
-        args.get("audio_file").and_then(|v| v.as_str()).unwrap_or(""),
+        args.get("audio_file")
+            .and_then(|v| v.as_str())
+            .unwrap_or(""),
     );
     crate::audio::add_audio(&input, &audio_file, &output)
         .unwrap_or_else(|e| format!("add_audio failed: {}", e))
@@ -3661,7 +3931,8 @@ fn execute_add_audio_claude(args: &Value) -> String {
     let output_raw = args["output_file"].as_str().unwrap_or("");
     let output = ensure_outputs_directory(output_raw);
     let audio_file = resolve_local_path(args["audio_file"].as_str().unwrap_or(""));
-    crate::audio::add_audio(&input, &audio_file, &output).unwrap_or_else(|e| format!("add_audio failed: {}", e))
+    crate::audio::add_audio(&input, &audio_file, &output)
+        .unwrap_or_else(|e| format!("add_audio failed: {}", e))
 }
 
 fn execute_adjust_volume_claude(args: &Value) -> String {
@@ -4585,7 +4856,12 @@ fn execute_submit_final_answer_claude(args: &Value) -> String {
     // Reject audio-only submissions — the agent must produce a video (.mp4).
     for f in &output_files {
         let lower = f.to_lowercase();
-        if lower.ends_with(".mp3") || lower.ends_with(".wav") || lower.ends_with(".aac") || lower.ends_with(".ogg") || lower.ends_with(".flac") {
+        if lower.ends_with(".mp3")
+            || lower.ends_with(".wav")
+            || lower.ends_with(".aac")
+            || lower.ends_with(".ogg")
+            || lower.ends_with(".flac")
+        {
             return format!(
                 "submit_final_answer REJECTED: '{}' is an audio file, not a video.                  This task requires a video deliverable (.mp4). Do NOT call submit_final_answer                  with audio files. Go back and call hyperframes_render to build the video,                  then add_audio, then review_video, then submit_final_answer with the .mp4.",
                 f
@@ -4938,12 +5214,24 @@ fn execute_extract_audio_gemini(args: &HashMap<String, Value>) -> String {
 }
 
 fn execute_add_audio_gemini(args: &HashMap<String, Value>) -> String {
-    let input = resolve_local_path(args.get("input_file").and_then(|v| v.as_str()).unwrap_or(""));
-    let output_raw = args.get("output_file").and_then(|v| v.as_str()).unwrap_or("");
+    let input = resolve_local_path(
+        args.get("input_file")
+            .and_then(|v| v.as_str())
+            .unwrap_or(""),
+    );
+    let output_raw = args
+        .get("output_file")
+        .and_then(|v| v.as_str())
+        .unwrap_or("");
     let output = ensure_outputs_directory(output_raw);
-    let audio_file = resolve_local_path(args.get("audio_file").and_then(|v| v.as_str()).unwrap_or(""));
+    let audio_file = resolve_local_path(
+        args.get("audio_file")
+            .and_then(|v| v.as_str())
+            .unwrap_or(""),
+    );
     // Note: add_audio signature is (video, audio, output) - no replace parameter
-    crate::audio::add_audio(&input, &audio_file, &output).unwrap_or_else(|e| format!("add_audio failed: {}", e))
+    crate::audio::add_audio(&input, &audio_file, &output)
+        .unwrap_or_else(|e| format!("add_audio failed: {}", e))
 }
 
 fn execute_adjust_volume_gemini(args: &HashMap<String, Value>) -> String {
@@ -5992,12 +6280,13 @@ async fn reject_audio_only_final<S: AsRef<str>>(
         return None;
     }
     if let Some(wid) = ctx.workflow_id {
-        let wtype: Option<String> = sqlx::query_scalar("SELECT workflow_type FROM app_workflows WHERE id = $1")
-            .bind(wid)
-            .fetch_optional(&ctx.app_state.db_pool)
-            .await
-            .ok()
-            .flatten();
+        let wtype: Option<String> =
+            sqlx::query_scalar("SELECT workflow_type FROM app_workflows WHERE id = $1")
+                .bind(wid)
+                .fetch_optional(&ctx.app_state.db_pool)
+                .await
+                .ok()
+                .flatten();
         // Voice-audio services legitimately deliver audio only.
         if matches!(wtype.as_deref(), Some("agentic_voice_audio")) {
             return None;
@@ -6110,7 +6399,12 @@ fn execute_submit_final_answer_gemini(args: &HashMap<String, Value>) -> String {
     // Reject audio-only submissions
     for f in &output_files {
         let lower = f.to_lowercase();
-        if lower.ends_with(".mp3") || lower.ends_with(".wav") || lower.ends_with(".aac") || lower.ends_with(".ogg") || lower.ends_with(".flac") {
+        if lower.ends_with(".mp3")
+            || lower.ends_with(".wav")
+            || lower.ends_with(".aac")
+            || lower.ends_with(".ogg")
+            || lower.ends_with(".flac")
+        {
             return format!(
                 "submit_final_answer REJECTED: '{}' is an audio file, not a video.                  This task requires a video deliverable (.mp4). Call hyperframes_render first.",
                 f
@@ -10978,10 +11272,20 @@ async fn execute_generate_narration_with_state(args: &Value, ctx: &ToolExecution
         "narration:{}",
         short_hash(&format!("{:?}|{cache_voice}|{cache_gap:.2}", lines))
     );
-    let force_regen = args.get("force_regenerate").and_then(|v| v.as_bool()).unwrap_or(false);
+    let force_regen = args
+        .get("force_regenerate")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
     if !force_regen {
         if let Some(wid) = ctx.workflow_id {
-            if let Some((content, url, meta)) = crate::services::workflow_artifact::WorkflowArtifact::load(&ctx.app_state.db_pool, wid, &narration_stage).await {
+            if let Some((content, url, meta)) =
+                crate::services::workflow_artifact::WorkflowArtifact::load(
+                    &ctx.app_state.db_pool,
+                    wid,
+                    &narration_stage,
+                )
+                .await
+            {
                 if let (Some(timeline), Some(audio_url)) = (content.as_deref(), url.as_deref()) {
                     if !audio_url.is_empty() && presigned_url_alive(audio_url) {
                         tracing::info!(workflow_id = %wid, stage = %narration_stage, "♻️ Reusing existing narration artifact");
@@ -11175,7 +11479,9 @@ async fn execute_generate_narration_with_state(args: &Value, ctx: &ToolExecution
         &ctx.session_id,
         ctx.workflow_id,
         &ctx.app_state,
-    ).await.ok();
+    )
+    .await
+    .ok();
     if let Some(wid) = ctx.workflow_id {
         if let Some(ref durable_url) = cloud_url {
             crate::services::workflow_artifact::WorkflowArtifact::save(
@@ -23343,7 +23649,10 @@ async fn execute_hyperframes_render_with_state_claude(
     args: &Value,
     ctx: &ToolExecutionContext,
 ) -> String {
-    let force_regen = args.get("force_regenerate").and_then(|v| v.as_bool()).unwrap_or(false);
+    let force_regen = args
+        .get("force_regenerate")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
 
     let mut composed = String::new();
     let html = if let Some(comp) = args.get("composition").filter(|v| v.is_object()) {
@@ -23362,13 +23671,18 @@ async fn execute_hyperframes_render_with_state_claude(
     }
     // Repair only the framework plumbing; ALL visuals stay model-authored.
     let html = normalize_hyperframes_html(html, ctx.workflow_id);
+    let resolution = args.get("resolution").and_then(|v| v.as_str());
+    let html = enforce_canvas(&html, resolution);
+    // Deterministic + seek-safe: replace wall-clock randomness and ensure the
+    // GSAP/Three runtime is present before the CLI check sees the document.
+    let html = hf_default_css_vars(&html);
+    let html = hf_deterministic_scripts(&html);
+    let html = hf_ensure_runtime_scripts(&html);
     if let Some(error) = hyperframes_contract_error(&html) {
         return error;
     }
     // Owner policy: every media asset must be stored in a cloud bucket.
     let html = cloudify_composition_media(&html, ctx).await;
-    let resolution = args.get("resolution").and_then(|v| v.as_str());
-    let html = enforce_canvas(&html, resolution);
 
     // CONTENT-ADDRESSED IDEMPOTENCY: a workflow can render MANY compositions
     // (one per scene). Keying the cache by stage only ("render") made every
@@ -23381,7 +23695,14 @@ async fn execute_hyperframes_render_with_state_claude(
 
     if !force_regen {
         if let Some(wid) = ctx.workflow_id {
-            if let Some((composition, render_url, _meta)) = crate::services::workflow_artifact::WorkflowArtifact::load(&ctx.app_state.db_pool, wid, &render_stage).await {
+            if let Some((composition, render_url, _meta)) =
+                crate::services::workflow_artifact::WorkflowArtifact::load(
+                    &ctx.app_state.db_pool,
+                    wid,
+                    &render_stage,
+                )
+                .await
+            {
                 if let Some(url) = render_url {
                     if presigned_url_alive(&url) {
                         tracing::info!(workflow_id = %wid, stage = %render_stage, "♻️ Reusing existing HyperFrames render");
@@ -23519,7 +23840,10 @@ async fn execute_hyperframes_render_with_state_gemini(
     args: &HashMap<String, Value>,
     ctx: &ToolExecutionContext,
 ) -> String {
-    let force_regen = args.get("force_regenerate").and_then(|v| v.as_bool()).unwrap_or(false);
+    let force_regen = args
+        .get("force_regenerate")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
     let mut composed = String::new();
     let html = if let Some(comp) = args.get("composition").filter(|v| v.is_object()) {
         match assemble_composition(comp, ctx.workflow_id) {
@@ -23537,13 +23861,18 @@ async fn execute_hyperframes_render_with_state_gemini(
     }
     // Repair only the framework plumbing; ALL visuals stay model-authored.
     let html = normalize_hyperframes_html(html, ctx.workflow_id);
+    let resolution = args.get("resolution").and_then(|v| v.as_str());
+    let html = enforce_canvas(&html, resolution);
+    // Deterministic + seek-safe: replace wall-clock randomness and ensure the
+    // GSAP/Three runtime is present before the CLI check sees the document.
+    let html = hf_default_css_vars(&html);
+    let html = hf_deterministic_scripts(&html);
+    let html = hf_ensure_runtime_scripts(&html);
     if let Some(error) = hyperframes_contract_error(&html) {
         return error;
     }
     // Owner policy: every media asset must be stored in a cloud bucket.
     let html = cloudify_composition_media(&html, ctx).await;
-    let resolution = args.get("resolution").and_then(|v| v.as_str());
-    let html = enforce_canvas(&html, resolution);
 
     // Content-addressed cache (see Claude twin): one cache entry per distinct
     // HTML composition, not one per workflow.
@@ -23552,7 +23881,14 @@ async fn execute_hyperframes_render_with_state_gemini(
     let composition_stage = format!("composition:{html_hash}");
     if !force_regen {
         if let Some(wid) = ctx.workflow_id {
-            if let Some((_comp, render_url, _meta)) = crate::services::workflow_artifact::WorkflowArtifact::load(&ctx.app_state.db_pool, wid, &render_stage).await {
+            if let Some((_comp, render_url, _meta)) =
+                crate::services::workflow_artifact::WorkflowArtifact::load(
+                    &ctx.app_state.db_pool,
+                    wid,
+                    &render_stage,
+                )
+                .await
+            {
                 if let Some(url) = render_url {
                     if presigned_url_alive(&url) {
                         return format!("♻️ Reusing existing render for THIS composition (cached) — do NOT re-send this HTML. Video URL: {}\nNEXT: add_audio, review_video, submit_final_answer. Send different HTML for a different scene.", url);

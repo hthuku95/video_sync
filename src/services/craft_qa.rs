@@ -26,6 +26,14 @@ pub struct CraftReport {
     /// True when essentially every sampled frame is identical (solid colour
     /// with audio) — a render that produced no visuals at all.
     pub flat_video: bool,
+    /// Fraction of sampled frames that are near-uniform and near-white/near-
+    /// black with almost no ink. Catches white-on-white / black-on-black text
+    /// where motion exists (grain/particles) but nothing is readable.
+    pub blank_frame_ratio: f64,
+    /// Mean luminance across sampled frames (0..1).
+    pub mean_luma: f64,
+    /// True when most frames have no readable contrast.
+    pub washed_out: bool,
 }
 
 impl CraftReport {
@@ -36,13 +44,18 @@ impl CraftReport {
             max_dead_run_seconds: 0.0,
             fps_sampled: 0.0,
             flat_video: false,
+            blank_frame_ratio: 0.0,
+            mean_luma: 0.0,
+            washed_out: false,
         }
     }
 
-    /// A completed audit with a dead-frame run >2.5s or end hold >4s fails.
+    /// A completed audit with a dead-frame run >2.5s, end hold >4s, or
+    /// unreadable washed-out output fails.
     pub fn hard_fail(&self) -> bool {
         self.skipped_reason.is_none()
             && (self.flat_video
+                || self.washed_out
                 || self.max_dead_run_seconds > 2.5
                 || self.end_hold_seconds > 4.0)
     }
@@ -66,6 +79,16 @@ impl CraftReport {
         if self.flat_video {
             out.push_str("  • ❌ FAIL (G4): the whole video is one flat colour — no visuals were rendered\n");
         }
+        out.push_str(&format!(
+            "  • Contrast/readability check (G5): {:.0}% blank/washed-out frames, mean luma {:.2} — {}\n",
+            self.blank_frame_ratio * 100.0,
+            self.mean_luma,
+            if self.washed_out {
+                "❌ FAIL (background and content share the same colour)"
+            } else {
+                "✅"
+            }
+        ));
         out.push_str(&format!(
             "  • End-hold check (G3): final hold {:.1}s — {}\n",
             self.end_hold_seconds,
@@ -94,6 +117,12 @@ impl CraftReport {
         if self.flat_video {
             items.push("the entire video is a flat colour — rebuild the composition with real timed clips and media".to_string());
         }
+        if self.washed_out {
+            items.push(format!(
+                "{:.0}% of frames are blank or washed out — the background and foreground share the same colour; define palette variables (--bg/--fg) and keep text/media readable",
+                self.blank_frame_ratio * 100.0
+            ));
+        }
         if self.end_hold_seconds > 4.0 {
             items.push(format!(
                 "the final hold runs {:.1}s — cut the end card to ≤2s",
@@ -104,6 +133,21 @@ impl CraftReport {
             "Craft QA failure: {}. Re-render only the affected scene(s).",
             items.join("; ")
         ))
+    }
+}
+
+/// Synchronous publish-time guard: reject a washed-out/blank render even when
+/// grain or particles keep the motion detector alive. Used by the artifact
+/// selector and publish path so unreadable output is never stored as a
+/// deliverable, regardless of what the LLM review says.
+pub fn readability_reject(video: &std::path::Path) -> Option<String> {
+    match run_craft_qa(&video.to_path_buf()) {
+        Ok(report) if report.washed_out => Some(format!(
+            "ARTIFACT_INVALID: final video is washed out/unreadable ({:.0}% blank frames, mean luma {:.2}) — background and text share the same colour. Define --bg/--fg, keep text readable, and re-render.",
+            report.blank_frame_ratio * 100.0,
+            report.mean_luma
+        )),
+        _ => None,
     }
 }
 
@@ -158,6 +202,66 @@ fn run_craft_qa(video: &PathBuf) -> Result<CraftReport, String> {
         return Err("video too short to audit".into());
     }
     let n_frames = data.len() / frame_len;
+
+    // G5 contrast/readability: per-frame luminance, structure (edge energy)
+    // and ink coverage. A frame with motion but white-on-white text still has
+    // near-zero edge energy and no ink; that is unreadable, not "alive".
+    let mut blank_frames = 0usize;
+    let mut luma_sum = 0.0_f64;
+    let w = W as usize;
+    let h = H as usize;
+    for f in 0..n_frames {
+        let frame = &data[f * frame_len..(f + 1) * frame_len];
+        let mean = frame.iter().map(|b| *b as f64 / 255.0).sum::<f64>() / frame_len as f64;
+        let var = frame
+            .iter()
+            .map(|b| {
+                let v = *b as f64 / 255.0;
+                (v - mean) * (v - mean)
+            })
+            .sum::<f64>()
+            / frame_len as f64;
+        let std = var.sqrt();
+        let mut edge_sum = 0u64;
+        let mut edge_n = 0usize;
+        for y in 0..h {
+            for x in 0..w.saturating_sub(1) {
+                let i = y * w + x;
+                edge_sum += (frame[i] as i16 - frame[i + 1] as i16).unsigned_abs() as u64;
+                edge_n += 1;
+            }
+        }
+        for y in 0..h.saturating_sub(1) {
+            for x in 0..w {
+                let i = y * w + x;
+                edge_sum += (frame[i] as i16 - frame[i + w] as i16).unsigned_abs() as u64;
+                edge_n += 1;
+            }
+        }
+        let edge = if edge_n > 0 {
+            edge_sum as f64 / edge_n as f64 / 255.0
+        } else {
+            0.0
+        };
+        let ink = frame
+            .iter()
+            .filter(|b| {
+                let v = **b as f64 / 255.0;
+                (v - mean).abs() > 0.12
+            })
+            .count() as f64
+            / frame_len as f64;
+        luma_sum += mean;
+        let near_empty = std < 0.012 && edge < 0.002;
+        let extreme = mean > 0.92 || mean < 0.12;
+        if (near_empty && extreme) || (std < 0.008 && ink < 0.004) {
+            blank_frames += 1;
+        }
+    }
+    let blank_frame_ratio = blank_frames as f64 / n_frames as f64;
+    let mean_luma = luma_sum / n_frames as f64;
+    let washed_out = n_frames >= 8 && blank_frame_ratio > 0.35;
+
     let mut diffs = Vec::with_capacity(n_frames.saturating_sub(1));
     for f in 1..n_frames {
         let a = &data[(f - 1) * frame_len..f * frame_len];
@@ -200,5 +304,8 @@ fn run_craft_qa(video: &PathBuf) -> Result<CraftReport, String> {
         max_dead_run_seconds: max_run as f64 / FPS,
         fps_sampled: FPS,
         flat_video,
+        blank_frame_ratio,
+        mean_luma,
+        washed_out,
     })
 }

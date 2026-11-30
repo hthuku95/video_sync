@@ -704,35 +704,36 @@ impl AgenticServicePipeline {
             // NOT trusted. Use the newest VALID video this run actually
             // produced. Only when none exists do we fall back to the old
             // text/registry locator.
-            let produced = match deterministic_video_output(&output_dir, workflow_id, &state.db_pool).await {
-                Some(loc) => Some(loc),
-                None => match locate_output_from_result(&agent_result, &output_dir) {
+            let produced =
+                match deterministic_video_output(&output_dir, workflow_id, &state.db_pool).await {
                     Some(loc) => Some(loc),
-                    None => {
-                        let wanted_kind = if service_type == ServiceType::Thumbnails {
-                            "image"
-                        } else {
-                            "video"
-                        };
-                        let recovered: Option<String> = sqlx::query_scalar(
-                            "SELECT public_url FROM generated_artifacts \
+                    None => match locate_output_from_result(&agent_result, &output_dir) {
+                        Some(loc) => Some(loc),
+                        None => {
+                            let wanted_kind = if service_type == ServiceType::Thumbnails {
+                                "image"
+                            } else {
+                                "video"
+                            };
+                            let recovered: Option<String> = sqlx::query_scalar(
+                                "SELECT public_url FROM generated_artifacts \
                               WHERE workflow_id = $1 AND kind = $2 AND public_url IS NOT NULL \
                                 AND COALESCE(bytes, 0) >= 50000 \
                               ORDER BY created_at DESC LIMIT 1",
-                        )
-                        .bind(workflow_id)
-                        .bind(wanted_kind)
-                        .fetch_optional(&state.db_pool)
-                        .await
-                        .ok()
-                        .flatten();
-                        recovered.map(|canonical| LocatedOutput {
-                            canonical,
-                            review_path: None,
-                        })
-                    }
-                },
-            };
+                            )
+                            .bind(workflow_id)
+                            .bind(wanted_kind)
+                            .fetch_optional(&state.db_pool)
+                            .await
+                            .ok()
+                            .flatten();
+                            recovered.map(|canonical| LocatedOutput {
+                                canonical,
+                                review_path: None,
+                            })
+                        }
+                    },
+                };
             retries_used = attempt as i32;
             // Evidence capture for terminal diagnosability.
             last_attempt_tail = match &agent_result {
@@ -1216,10 +1217,12 @@ impl AgenticServicePipeline {
                             // Use final_path (the validated local file), NOT
                             // output_path (which may be a cloud URL).
                             crate::audio::add_audio(&final_path, &audio_file, &repaired)?;
-                            let repaired_meta = crate::core::analyze_video(&repaired)
-                                .map_err(|e| format!(
-                                    "ARTIFACT_INVALID: auto-muxed file cannot be probed ({e})"
-                                ))?;
+                            let repaired_meta =
+                                crate::core::analyze_video(&repaired).map_err(|e| {
+                                    format!(
+                                        "ARTIFACT_INVALID: auto-muxed file cannot be probed ({e})"
+                                    )
+                                })?;
                             if !repaired_meta.has_audio || !repaired_meta.has_video {
                                 return Err(format!(
                                     "ARTIFACT_INVALID: auto-mux produced an invalid deliverable ({} — audio={}, video={})",
@@ -1829,6 +1832,8 @@ Save your final video as .mp4 (landscape 16:9 recommended)"#,
 ### Composition contract (enforced by the renderer)
 - Call hyperframes_render with `composition`: YOUR OWN global_css, palette, timeline_js (seekable GSAP, use __COMPOSITION_ID__) and scenes[{start,duration,html,css,media}]. The server only wraps your fragments in the valid envelope. No templates, no preset layouts.
 - Every timed scene is class="clip" with data-start and data-duration; scenes tile end-to-end. One paused timeline at window.__timelines["id"]; animate child nodes with gsap.fromTo. No CSS transforms that GSAP also touches; no display/visibility/autoAlpha tweens on clips; no wall clock, network or unseeded randomness at render time.
+- Determinism (lint-enforced): never use Math.random, Date.now, performance.now, requestAnimationFrame or setAnimationLoop; never animate letterSpacing; finite repeat only (no `repeat:-1`). Use index-seeded values for variation. Three.js must render from the `hf-seek` event with renderAt(time) — never a free-running loop. The framework injects GSAP, Three.js and the seek-safe clock; do not hand-add CDN tags.
+- Palette/readability: define `--bg` and `--fg` in your `:root` (or use palette.bg directly). Text and background must have real contrast; white-on-white or black-on-black is a hard QA failure. Every composition must contain visible content in the first second.
 - The root canvas size is set by the requested destination: 9:16 -> 1080x1920, 16:9 -> 1920x1080, 1:1 -> 1080x1080. Never hard-code a different root size.
 - Media is framework-owned: <img>/<video> inside timed clips, no crossorigin, every <audio> has an id.
 
@@ -1857,6 +1862,7 @@ Save your final video as .mp4 (landscape 16:9 recommended)"#,
 
 ### Quality bar and final output
 - Use a named registry technique plus at least 3 distinct HyperFrames features per video. Put the prospect's real hero image/product screenshot in the composition. A video that is only text or a waveform on a flat background is a quality failure.
+- Landing-page/product samples: at least one scene MUST use the prospect's real hero or product screenshot from `hyperframes_capture` as an `<img>` or CSS background. Typography-only is not sufficient for this service.
 - MEDIA POLICY: all media lives in our cloud buckets, never on the app server and never as data URIs. Never put a raw images.pexels.com URL in HTML; call pexels_download_photo/video and use the returned cloud URL. Score candidates with analyze_pexels_thumbnail (NIM vision via the fallback chain), never Gemini directly.
 - Before the first render call hyperframes_catalog with an English description of each non-trivial move, and name one returned item in TECHNIQUE. Call hyperframes_add_block for that item and adapt its source into the composition instead of approximating it. For a prospect website, call hyperframes_capture(url) first and compose from the returned real screenshots, palette and cloud asset URLs.
 - For narrated videos longer than ~20s, author a storyboard plan before scenes: arc, a direction block, one deliberate breather, and a callback of the opening motif at the end. Do not emit a flat list of unrelated cards.
@@ -2676,9 +2682,7 @@ async fn deterministic_video_output(
         };
         let ma = std::fs::metadata(a).and_then(|m| m.modified()).ok();
         let mb = std::fs::metadata(b).and_then(|m| m.modified()).ok();
-        rank(&name_b)
-            .cmp(&rank(&name_a))
-            .then_with(|| mb.cmp(&ma))
+        rank(&name_b).cmp(&rank(&name_a)).then_with(|| mb.cmp(&ma))
     });
 
     if let Ok(rows) = sqlx::query_as::<_, (Option<String>, Option<String>)>(
@@ -2777,9 +2781,16 @@ async fn deterministic_video_output(
 fn flat_video_reject(path: &str) -> Option<String> {
     let output = std::process::Command::new("ffmpeg")
         .args([
-            "-v", "error", "-i", path,
-            "-vf", "fps=2,signalstats,metadata=print:key=lavfi.signalstats.YAVG:file=-",
-            "-an", "-f", "null", "-",
+            "-v",
+            "error",
+            "-i",
+            path,
+            "-vf",
+            "fps=2,signalstats,metadata=print:key=lavfi.signalstats.YAVG:file=-",
+            "-an",
+            "-f",
+            "null",
+            "-",
         ])
         .output()
         .ok()?;
@@ -2799,6 +2810,12 @@ fn flat_video_reject(path: &str) -> Option<String> {
             "ARTIFACT_INVALID: final video is a flat {min:.1}-luminance frame with no changing visuals ({} sampled frames) — re-render the composition",
             values.len()
         ));
+    }
+    // A white-on-white (or black-on-black) render can still move grain or
+    // particles, so the luma-spread check above misses it. Reuse the craft
+    // readability audit (edge energy + ink coverage) as a hard publish gate.
+    if let Some(msg) = crate::services::craft_qa::readability_reject(std::path::Path::new(path)) {
+        return Some(msg);
     }
     None
 }
@@ -2849,12 +2866,20 @@ async fn fetch_narration_artifact(state: &AppState, delivery_id: Uuid) -> Option
     let url = url?;
     let resp = reqwest::get(&url).await.ok()?;
     if !resp.status().is_success() {
-        tracing::warn!("fetch_narration_artifact: HTTP {} for {}", resp.status(), url);
+        tracing::warn!(
+            "fetch_narration_artifact: HTTP {} for {}",
+            resp.status(),
+            url
+        );
         return None;
     }
     let bytes = resp.bytes().await.ok()?;
     if bytes.len() < 1_000 {
-        tracing::warn!("fetch_narration_artifact: only {} bytes from {}", bytes.len(), url);
+        tracing::warn!(
+            "fetch_narration_artifact: only {} bytes from {}",
+            bytes.len(),
+            url
+        );
         return None;
     }
     let path = format!("/tmp/narration_{}.mp3", uuid::Uuid::new_v4());

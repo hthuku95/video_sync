@@ -12,6 +12,51 @@ use base64::Engine;
 use reqwest::Client;
 use serde_json::Value;
 
+/// Turn the shim's full check envelope into an actionable error message.
+/// Errors are printed first with their fix hints; warnings are summarized so
+/// they never push the actual blockers out of the model's context window.
+fn format_check_failure(envelope: &Value) -> Option<String> {
+    let findings = envelope
+        .get("check")
+        .and_then(|c| c.get("lint"))
+        .and_then(|l| l.get("findings"))
+        .and_then(|f| f.as_array())?;
+    let errors: Vec<&Value> = findings
+        .iter()
+        .filter(|f| f.get("severity").and_then(|s| s.as_str()) == Some("error"))
+        .collect();
+    let warnings = findings
+        .iter()
+        .filter(|f| f.get("severity").and_then(|s| s.as_str()) == Some("warning"))
+        .count();
+    if errors.is_empty() {
+        return None;
+    }
+    let mut msg = format!(
+        "HyperFrames check failed: {} error(s), {} warning(s). Fix these and call hyperframes_render again:\n",
+        errors.len(),
+        warnings
+    );
+    for (i, f) in errors.iter().take(12).enumerate() {
+        let code = f.get("code").and_then(|v| v.as_str()).unwrap_or("error");
+        let message = f.get("message").and_then(|v| v.as_str()).unwrap_or("");
+        let hint = f.get("fixHint").and_then(|v| v.as_str()).unwrap_or("");
+        msg.push_str(&format!("{}. [{}] {}\n", i + 1, code, message));
+        if !hint.is_empty() {
+            msg.push_str(&format!("   FIX: {}\n", hint));
+        }
+    }
+    if errors.len() > 12 {
+        msg.push_str(&format!("... and {} more errors.\n", errors.len() - 12));
+    }
+    msg.push_str(
+        "Envelope rules: no Math.random/Date.now/performance.now/requestAnimationFrame; \
+         animate transform/opacity only; finite repeat; GSAP and Three are injected by the framework. \
+         For Three.js render from the `hf-seek` event (renderAt(time)), never a free-running loop.",
+    );
+    Some(msg)
+}
+
 #[derive(Clone)]
 pub struct HyperFramesClient {
     client: Client,
@@ -376,6 +421,9 @@ impl HyperFramesClient {
             match json.get("status").and_then(|v| v.as_str()) {
                 Some("done") => return Ok(json),
                 Some("failed") => {
+                    if let Some(msg) = format_check_failure(&json) {
+                        return Err(msg);
+                    }
                     let err = json
                         .get("error")
                         .and_then(|v| v.as_str())
