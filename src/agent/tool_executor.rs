@@ -568,7 +568,17 @@ async fn cloudify_composition_media(html: &str, ctx: &ToolExecutionContext) -> S
         let end = start + end_rel;
         let src = html[start..end].to_string();
         if !src.is_empty() {
-            matches.push((start, end, src));
+            // A <script src> is code, not media. Uploading gsap.min.js as an
+            // image and rewriting the tag removed the runtime and made the
+            // shim report missing_gsap_script on every retry.
+            let tag_start = html[..start].rfind('<').unwrap_or(0);
+            let tag_prefix = html[tag_start..start].to_ascii_lowercase();
+            if !tag_prefix.starts_with("<script")
+                && !tag_prefix.starts_with("<link")
+                && !tag_prefix.starts_with("<iframe")
+            {
+                matches.push((start, end, src));
+            }
         }
         pos = end + 1;
     }
@@ -955,7 +965,12 @@ async fn landing_page_media_gate(html: &str, ctx: &ToolExecutionContext) -> Opti
         return None;
     }
     let lower = html.to_ascii_lowercase();
-    if lower.contains("src=\"data:") || lower.contains("url(data:") {
+    if lower.contains("data:image")
+        || lower.contains("data:video")
+        || lower.contains("data:audio")
+        || lower.contains("src=\"data:")
+        || lower.contains("src='data:")
+    {
         return Some(
             "❌ hyperframes_render REJECTED: data URIs are not allowed. Call hyperframes_capture(url) and use the returned cloud image URLs in the composition."
                 .to_string(),
@@ -1975,15 +1990,18 @@ async fn execute_skill_tool(
                                     }
                                 })
                                 .collect();
-                            let temp = format!(
-                                "/tmp/opencode/hf_capture_{}_{}",
+                            let temp = std::env::temp_dir().join(format!(
+                                "hf_capture_{}_{}",
                                 uuid::Uuid::new_v4(),
                                 safe
-                            );
+                            ));
+                            let temp_str = temp.to_string_lossy().to_string();
                             if std::fs::write(&temp, &bytes).is_err() {
                                 continue;
                             }
-                            if let Some(cloud_url) = upload_tool_output_to_cloud(&temp, ctx).await {
+                            if let Some(cloud_url) =
+                                upload_tool_output_to_cloud(&temp_str, ctx).await
+                            {
                                 out.push_str(&format!("- {name}: {cloud_url}\n"));
                                 uploaded += 1;
                             }
