@@ -288,6 +288,7 @@ impl HyperFramesClient {
 
         let mut out = html.to_string();
         let mut media = Vec::new();
+        let mut script_assets = Vec::new();
         // Always bundle runtime libraries (they live in <head>, so a plain
         // "last 12" cap would drop them on a media-heavy page); cap images at
         // 11. Apply replacements newest-first so earlier byte offsets stay
@@ -335,13 +336,21 @@ impl HyperFramesClient {
             } else {
                 format!("media_{}.{}", uuid::Uuid::new_v4(), ext)
             };
-            media.push(serde_json::json!({
+            let entry = serde_json::json!({
                 "name": name,
                 "data": base64::engine::general_purpose::STANDARD.encode(&bytes),
-            }));
+            });
+            if is_script {
+                script_assets.push(entry);
+            } else {
+                media.push(entry);
+            }
             out.replace_range(start..end, &format!("assets/{name}"));
         }
-        (out, media)
+        // The shim caps the bundle at 12 items in array order. Put runtime
+        // scripts first so a media-heavy page can never push GSAP out.
+        script_assets.extend(media);
+        (out, script_assets)
     }
 
     /// Local registry search through the shim's Node/CLI runtime. The Rust

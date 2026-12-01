@@ -245,6 +245,416 @@ fn hf_ensure_runtime_scripts(html: &str) -> String {
     out
 }
 
+/// Byte spans of every HTML tag, skipping comments and script/style bodies so
+/// JS `<` comparisons are never mistaken for markup.
+fn hf_tag_spans(html: &str) -> Vec<(usize, usize)> {
+    let bytes = html.as_bytes();
+    let mut spans = Vec::new();
+    let mut i = 0usize;
+    while i < bytes.len() {
+        if html[i..].starts_with("<!--") {
+            if let Some(rel) = html[i + 4..].find("-->") {
+                i += 4 + rel + 3;
+            } else {
+                break;
+            }
+            continue;
+        }
+        if bytes[i] != b'<' {
+            i += 1;
+            continue;
+        }
+        let mut j = i + 1;
+        let mut quote = 0u8;
+        while j < bytes.len() {
+            let b = bytes[j];
+            if quote == 0 {
+                if b == b'"' || b == b'\'' {
+                    quote = b;
+                } else if b == b'>' {
+                    break;
+                }
+            } else if b == quote {
+                quote = 0;
+            }
+            j += 1;
+        }
+        if j >= bytes.len() {
+            break;
+        }
+        let end = j + 1;
+        let lower = html[i..end].to_ascii_lowercase();
+        spans.push((i, end));
+        i = end;
+        let name_end = lower[1..]
+            .find(|c: char| c.is_whitespace() || c == '>' || c == '/')
+            .map(|k| k + 1)
+            .unwrap_or(lower.len());
+        let name = &lower[1..name_end];
+        if (name == "script" || name == "style") && !lower.trim_end().ends_with("/>") {
+            let close = format!("</{}", name);
+            if let Some(rel) = html[end..].to_ascii_lowercase().find(&close) {
+                i = end + rel;
+            }
+        }
+    }
+    spans
+}
+
+fn hf_tag_meta(tag: &str) -> (String, bool, bool) {
+    let t = tag.trim_start_matches('<').trim_start();
+    let is_end = t.starts_with('/');
+    let rest = t.trim_start_matches('/').trim_start();
+    let name = rest
+        .split(|c: char| c.is_whitespace() || c == '>' || c == '/')
+        .next()
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    (name, is_end, tag.trim_end().ends_with("/>"))
+}
+
+fn hf_is_void(name: &str) -> bool {
+    matches!(
+        name,
+        "area"
+            | "base"
+            | "br"
+            | "col"
+            | "embed"
+            | "hr"
+            | "img"
+            | "input"
+            | "link"
+            | "meta"
+            | "param"
+            | "source"
+            | "track"
+            | "wbr"
+    )
+}
+
+fn hf_tag_attr(tag: &str, name: &str) -> Option<String> {
+    let pattern = format!(r#"(?is)\b{}\s*=\s*["']([^"']*)["']"#, regex::escape(name));
+    regex::Regex::new(&pattern)
+        .ok()
+        .and_then(|re| re.captures(tag))
+        .and_then(|c| c.get(1))
+        .map(|m| m.as_str().to_string())
+}
+
+fn hf_set_tag_attr(tag: &str, name: &str, value: &str) -> String {
+    let pattern = format!(r#"(?is)\b{}\s*=\s*["'][^"']*["']"#, regex::escape(name));
+    if let Ok(re) = regex::Regex::new(&pattern) {
+        if re.is_match(tag) {
+            let rep = format!("{}=\"{}\"", name, value);
+            return re.replace(tag, rep.as_str()).to_string();
+        }
+    }
+    let Some(pos) = tag.rfind('>') else {
+        return tag.to_string();
+    };
+    let (before, after) = tag.split_at(pos);
+    format!("{} {}=\"{}\"{}", before.trim_end(), name, value, after)
+}
+
+fn hf_remove_tag_attr(tag: &str, name: &str) -> String {
+    let pattern = format!(r#"(?is)\s+{}\s*=\s*["'][^"']*["']"#, regex::escape(name));
+    regex::Regex::new(&pattern)
+        .map(|re| re.replace_all(tag, "").to_string())
+        .unwrap_or_else(|_| tag.to_string())
+}
+
+fn hf_timeline_id(html: &str) -> Option<String> {
+    let patterns = [
+        r#"(?s)window\.__timelines\s*\[\s*["']([^"']+)["']\s*\]"#,
+        r#"(?s)__timelines\s*\[\s*["']([^"']+)["']\s*\]"#,
+        r#"(?s)const\s+id\s*=\s*["']([^"']+)["']"#,
+    ];
+    for pattern in patterns {
+        if let Ok(re) = regex::Regex::new(pattern) {
+            if let Some(id) = re
+                .captures(html)
+                .and_then(|c| c.get(1))
+                .map(|m| m.as_str().to_string())
+            {
+                return Some(id);
+            }
+        }
+    }
+    None
+}
+
+fn hf_resolution_dims(resolution: Option<&str>) -> (&'static str, &'static str) {
+    match resolution.unwrap_or("").to_ascii_lowercase().as_str() {
+        "portrait" => ("1080", "1920"),
+        "square" => ("1080", "1080"),
+        _ => ("1920", "1080"),
+    }
+}
+
+/// Readability is framework plumbing. Models routinely put `class="clip"` on
+/// headline/body elements; `.clip` is `position:absolute;inset:0`, so the text
+/// becomes a full-frame layer, stacks on the headline and clips at the edges.
+/// Put timed text back in normal flow, centre it, wrap it, and place it on a
+/// palette-aware glass card so it stays readable over a real product capture.
+const HF_READABILITY_CSS: &str = r#"<style id="hf-readability">
+.content-layer{display:flex!important;flex-direction:column!important;align-items:center!important;justify-content:center!important;width:100%!important;height:100%!important;padding:5vh 6vw!important;gap:1.15rem!important;box-sizing:border-box!important}
+.scene-title.clip,.scene-body.clip,.code-block.clip,.badge.clip,.cta-btn.clip,.metric.clip{position:static!important;inset:auto!important;width:auto!important;height:auto!important;max-width:min(88vw,1400px)!important;margin:0 auto!important;white-space:normal!important;overflow-wrap:break-word!important;text-align:center!important;line-height:1.18!important}
+.scene-title.clip{font-size:clamp(30px,3.4vw,54px)!important;color:var(--fg,#1a1815)!important;background:color-mix(in srgb,var(--bg,#fbfaf7) 88%,transparent)!important;padding:.32em .55em!important;border-radius:14px!important;backdrop-filter:blur(7px)!important;box-shadow:0 16px 44px rgba(0,0,0,.12)!important}
+.scene-body.clip{font-size:clamp(18px,1.9vw,28px)!important;color:var(--fg,#1a1815)!important;background:color-mix(in srgb,var(--bg,#fbfaf7) 86%,transparent)!important;padding:.45em .75em!important;border-radius:12px!important;backdrop-filter:blur(7px)!important;box-shadow:0 12px 30px rgba(0,0,0,.10)!important}
+</style>"#;
+
+/// Normalize the standalone composition root and its timed children.
+///
+/// Models regularly put `data-composition-id` on the first scene instead of the
+/// root. The renderer then treats that scene as the composition and renders
+/// only its 12 s, even though the root declares the full 80 s narration. Move
+/// the identity, dimensions and duration to the root, make the timeline key
+/// match, and rebase scene text onto the scene windows. This is idempotent.
+fn hf_normalize_composition_root(html: &str, resolution: Option<&str>) -> String {
+    let spans = hf_tag_spans(html);
+    if spans.is_empty() {
+        return html.to_string();
+    }
+    let Some((bs, be)) = spans
+        .iter()
+        .copied()
+        .find(|(s, e)| hf_tag_meta(&html[*s..*e]).0 == "body")
+    else {
+        return html.to_string();
+    };
+    let body_tag = &html[bs..be];
+    let mut nested_id: Option<String> = None;
+    let mut nested_w: Option<String> = None;
+    let mut nested_h: Option<String> = None;
+    let mut scenes: Vec<(f64, f64)> = Vec::new();
+    let mut depth = 0usize;
+    let mut in_body = false;
+    for (s, e) in &spans {
+        if *s == bs {
+            in_body = true;
+            depth = 0;
+            continue;
+        }
+        if !in_body {
+            continue;
+        }
+        let tag = &html[*s..*e];
+        let (name, is_end, self_closing) = hf_tag_meta(tag);
+        if is_end {
+            if depth > 0 {
+                depth -= 1;
+            }
+            continue;
+        }
+        if depth == 0 {
+            if let (Some(st), Some(du)) = (
+                hf_tag_attr(tag, "data-start"),
+                hf_tag_attr(tag, "data-duration"),
+            ) {
+                if let (Ok(st), Ok(du)) = (st.parse::<f64>(), du.parse::<f64>()) {
+                    scenes.push((st, du));
+                }
+            }
+        }
+        if nested_id.is_none() {
+            if let Some(v) = hf_tag_attr(tag, "data-composition-id") {
+                if !v.trim().is_empty() {
+                    nested_id = Some(v);
+                }
+            }
+        }
+        if nested_w.is_none() {
+            if let Some(v) = hf_tag_attr(tag, "data-width") {
+                if !v.trim().is_empty() {
+                    nested_w = Some(v);
+                }
+            }
+        }
+        if nested_h.is_none() {
+            if let Some(v) = hf_tag_attr(tag, "data-height") {
+                if !v.trim().is_empty() {
+                    nested_h = Some(v);
+                }
+            }
+        }
+        if !hf_is_void(&name) && !self_closing {
+            depth += 1;
+        }
+    }
+    if scenes.is_empty() {
+        return html.to_string();
+    }
+
+    let (def_w, def_h) = hf_resolution_dims(resolution);
+    let id = hf_timeline_id(html)
+        .or_else(|| hf_tag_attr(body_tag, "data-composition-id"))
+        .filter(|v| !v.trim().is_empty())
+        .or(nested_id)
+        .unwrap_or_else(|| format!("hf-{}", short_hash(html)));
+    let width = hf_tag_attr(body_tag, "data-width")
+        .filter(|v| !v.trim().is_empty())
+        .or(nested_w)
+        .unwrap_or_else(|| def_w.to_string());
+    let height = hf_tag_attr(body_tag, "data-height")
+        .filter(|v| !v.trim().is_empty())
+        .or(nested_h)
+        .unwrap_or_else(|| def_h.to_string());
+    let max_end = scenes
+        .iter()
+        .map(|(start, dur)| start + dur)
+        .fold(0.0_f64, f64::max);
+    let root_duration = hf_tag_attr(body_tag, "data-duration")
+        .and_then(|v| v.parse::<f64>().ok())
+        .map(|v| if v + 0.05 < max_end { max_end } else { v })
+        .unwrap_or(max_end);
+
+    let mut new_body = body_tag.to_string();
+    new_body = hf_set_tag_attr(&new_body, "data-composition-id", &id);
+    new_body = hf_set_tag_attr(&new_body, "data-root", "true");
+    new_body = hf_set_tag_attr(&new_body, "data-width", &width);
+    new_body = hf_set_tag_attr(&new_body, "data-height", &height);
+    new_body = hf_set_tag_attr(&new_body, "data-duration", &format!("{:.3}", root_duration));
+    if hf_tag_attr(&new_body, "data-start").as_deref() == Some("0") {
+        new_body = hf_remove_tag_attr(&new_body, "data-start");
+    }
+
+    let mut replacements: Vec<(usize, usize, String)> = vec![(bs, be, new_body)];
+    for (s, e) in &spans {
+        if *s == bs {
+            continue;
+        }
+        let tag = &html[*s..*e];
+        if hf_tag_attr(tag, "data-composition-id").is_some() {
+            replacements.push((*s, *e, hf_remove_tag_attr(tag, "data-composition-id")));
+        }
+    }
+
+    // Rebase headline/body timing onto the scene's window. Absolute child
+    // starts on a fixed 5 s cadence put scene-3 copy inside scene-2 and leave
+    // the rest of each 12-19 s scene empty. The model's GSAP timeline already
+    // fades children in/out; the framework window should be the scene window.
+    let mut depth = 0usize;
+    let mut in_body = false;
+    let mut current: Option<(f64, f64)> = None;
+    for (s, e) in &spans {
+        if *s == bs {
+            in_body = true;
+            depth = 0;
+            continue;
+        }
+        if !in_body {
+            continue;
+        }
+        let tag = &html[*s..*e];
+        let (name, is_end, self_closing) = hf_tag_meta(tag);
+        if is_end {
+            if depth > 0 {
+                depth -= 1;
+            }
+            if depth == 0 {
+                current = None;
+            }
+            continue;
+        }
+        if depth == 0 && !hf_is_void(&name) {
+            if let (Some(st), Some(du)) = (
+                hf_tag_attr(tag, "data-start"),
+                hf_tag_attr(tag, "data-duration"),
+            ) {
+                if let (Ok(st), Ok(du)) = (st.parse::<f64>(), du.parse::<f64>()) {
+                    current = Some((st, du));
+                }
+            }
+        } else if depth >= 1 {
+            let class = hf_tag_attr(tag, "class").unwrap_or_default();
+            let is_text = class.split_whitespace().any(|c| {
+                matches!(
+                    c,
+                    "scene-title" | "scene-body" | "code-block" | "badge" | "cta-btn" | "metric"
+                )
+            });
+            if is_text
+                && hf_tag_attr(tag, "data-start").is_some()
+                && hf_tag_attr(tag, "data-duration").is_some()
+            {
+                if let Some((st, du)) = current {
+                    let mut nt = hf_set_tag_attr(tag, "data-start", &format!("{:.3}", st));
+                    nt = hf_set_tag_attr(&nt, "data-duration", &format!("{:.3}", du));
+                    replacements.push((*s, *e, nt));
+                }
+            }
+        }
+        if !hf_is_void(&name) && !self_closing {
+            depth += 1;
+        }
+    }
+
+    replacements.sort_by(|a, b| b.0.cmp(&a.0));
+    let mut out = html.to_string();
+    for (s, e, rep) in replacements {
+        if e <= out.len() {
+            out.replace_range(s..e, &rep);
+        }
+    }
+    if !out.contains("id=\"hf-readability\"") {
+        if let Some(pos) = out.to_ascii_lowercase().rfind("</head>") {
+            out.insert_str(pos, HF_READABILITY_CSS);
+        } else if let Some(open) = out.to_ascii_lowercase().find("<body") {
+            if let Some(end) = out[open..].find('>') {
+                out.insert_str(open + end + 1, HF_READABILITY_CSS);
+            }
+        } else {
+            out.insert_str(0, HF_READABILITY_CSS);
+        }
+    }
+    // The runtime owns playback; a registered timeline must stay paused.
+    out = out.replace("tl.play();", "").replace("tl.play()", "");
+    out
+}
+
+async fn hf_narration_duration(ctx: &ToolExecutionContext) -> Option<f64> {
+    let wid = ctx.workflow_id?;
+    sqlx::query_scalar::<_, f64>(
+        "SELECT (metadata->>'duration_seconds')::float8
+           FROM workflow_artifacts
+          WHERE workflow_id = $1 AND stage LIKE 'narration%'
+            AND metadata->>'duration_seconds' IS NOT NULL
+          ORDER BY updated_at DESC LIMIT 1",
+    )
+    .bind(wid)
+    .fetch_optional(&ctx.app_state.db_pool)
+    .await
+    .ok()
+    .flatten()
+}
+
+/// A 12 s render under an 80 s narration is a silent quality failure that
+/// downstream muxing turns into either a truncated video or an audio-only
+/// deliverable. Fail at the render boundary with the exact expected length.
+async fn hf_render_duration_error(local_path: &str, ctx: &ToolExecutionContext) -> Option<String> {
+    let expected = hf_narration_duration(ctx).await?;
+    let meta = match crate::core::analyze_video(local_path) {
+        Ok(meta) => meta,
+        Err(e) => {
+            return Some(format!(
+                "❌ hyperframes_render failed: rendered file cannot be probed ({e})"
+            ))
+        }
+    };
+    if !meta.has_video {
+        return Some("❌ hyperframes_render failed: rendered file has no video stream".to_string());
+    }
+    let tolerance = (expected * 0.15).max(2.0);
+    if (meta.duration_seconds - expected).abs() > tolerance {
+        return Some(format!(
+            "❌ hyperframes_render failed: rendered {:.1}s but the narration is {:.1}s. The ROOT element that carries data-composition-id must declare data-duration=\"{:.3}\" and the scenes must span the whole narration from SCENE_TIMELINE_JSON. Do not put data-composition-id on a scene. Rebuild the composition and render again.",
+            meta.duration_seconds, expected, expected
+        ));
+    }
+    None
+}
+
 /// Pick readable ink for a palette background using relative luminance.
 /// A near-white page gets dark text; a dark page gets light text. This is a
 /// safety net for model CSS that references `var(--fg)` without defining it.
@@ -2006,9 +2416,16 @@ pub async fn orchestrator_required_action(ctx: &ToolExecutionContext) -> Option<
 
 fn tool_succeeded(result: &str) -> bool {
     let trimmed = result.trim_start();
+    let lower = trimmed.to_ascii_lowercase();
     !trimmed.starts_with('❌')
         && !trimmed.contains("REJECTED")
         && !trimmed.contains("reported failure")
+        && !lower.starts_with("failed:")
+        && !lower.starts_with("add_audio failed")
+        && !lower.starts_with("hyperframes_render failed")
+        && !lower.starts_with("generate_narration failed")
+        && !lower.starts_with("generate_video_script failed")
+        && !lower.starts_with("review_video failed")
 }
 
 async fn orchestrator_record(name: &str, result: &str, ctx: &ToolExecutionContext) {
@@ -4182,6 +4599,9 @@ async fn resolve_add_audio_input(
         && std::fs::metadata(&resolved)
             .map(|m| m.len() > 10_000)
             .unwrap_or(false)
+        && crate::core::analyze_video(&resolved)
+            .map(|m| m.has_video)
+            .unwrap_or(false)
     {
         return Ok(resolved);
     }
@@ -4191,6 +4611,7 @@ async fn resolve_add_audio_input(
     let urls: Vec<String> = sqlx::query_scalar(
         "SELECT storage_url FROM workflow_artifacts
           WHERE workflow_id = $1 AND artifact_type = 'video_url'
+            AND stage LIKE 'render:%'
             AND storage_url IS NOT NULL
           ORDER BY created_at ASC, stage ASC",
     )
@@ -4207,6 +4628,9 @@ async fn resolve_add_audio_input(
         if Path::new(&local).exists()
             && std::fs::metadata(&local)
                 .map(|m| m.len() > 10_000)
+                .unwrap_or(false)
+            && crate::core::analyze_video(&local)
+                .map(|m| m.has_video)
                 .unwrap_or(false)
             && !clips.contains(&local)
         {
@@ -4228,17 +4652,118 @@ async fn resolve_add_audio_input(
     Ok(merged)
 }
 
+async fn hf_resolve_audio_path(raw: &str, ctx: &ToolExecutionContext) -> String {
+    let path = resolve_local_path(raw);
+    if Path::new(&path).exists()
+        && std::fs::metadata(&path)
+            .map(|m| m.len() > 0)
+            .unwrap_or(false)
+    {
+        return path;
+    }
+    if let Some(wid) = ctx.workflow_id {
+        if let Ok(Some(url)) = sqlx::query_scalar::<_, String>(
+            "SELECT storage_url FROM workflow_artifacts
+              WHERE workflow_id = $1 AND artifact_type = 'audio_url'
+                AND storage_url IS NOT NULL
+              ORDER BY updated_at DESC LIMIT 1",
+        )
+        .bind(wid)
+        .fetch_optional(&ctx.app_state.db_pool)
+        .await
+        {
+            return resolve_local_path(&url);
+        }
+    }
+    path
+}
+
+fn hf_default_mux_output(ctx: &ToolExecutionContext) -> String {
+    let parts: Vec<&str> = ctx.session_id.split('-').collect();
+    if parts.len() >= 7 {
+        format!(
+            "outputs/agentic_{}/output.mp4",
+            parts[1..parts.len() - 1].join("-")
+        )
+    } else if let Some(wid) = ctx.workflow_id {
+        format!("outputs/agentic_{wid}/output.mp4")
+    } else {
+        "outputs/agentic_output.mp4".to_string()
+    }
+}
+
+/// Persist the muxed deliverable as a first-class cloud artifact. Without this
+/// the model only saw a local path, then submitted narration.mp3, and the
+/// pipeline published an audio-only file that failed the video-stream guard.
+async fn hf_persist_muxed_audio(
+    output: String,
+    input: &str,
+    audio: &str,
+    ctx: &ToolExecutionContext,
+) -> String {
+    let meta = match crate::core::analyze_video(&output) {
+        Ok(meta) => meta,
+        Err(e) => return format!("❌ add_audio failed: muxed file cannot be probed: {e}"),
+    };
+    if !meta.has_video {
+        return "❌ add_audio failed: muxed output has NO video stream (input_file was audio or invalid). Pass the rendered .mp4 as input_file.".to_string();
+    }
+    if !meta.has_audio {
+        return "❌ add_audio failed: muxed output has NO audio stream (audio_file missing or invalid).".to_string();
+    }
+    let url = match crate::cloud_storage::upload_local_file_to_cloud(
+        &output,
+        "video/mp4",
+        ctx.user_id.unwrap_or(0),
+        &ctx.session_id,
+        ctx.workflow_id,
+        &ctx.app_state,
+    )
+    .await
+    {
+        Ok(url) => url,
+        Err(e) => return format!("❌ add_audio failed: cloud upload failed: {e}"),
+    };
+    if let Some(wid) = ctx.workflow_id {
+        crate::services::workflow_artifact::WorkflowArtifact::save(
+            &ctx.app_state.db_pool,
+            wid,
+            "mux",
+            "video_url",
+            None,
+            Some(&url),
+            Some("cloud"),
+            &serde_json::json!({
+                "input": input,
+                "audio": audio,
+                "duration_seconds": meta.duration_seconds,
+            }),
+        )
+        .await;
+        tracing::info!(workflow_id = %wid, %url, "💾 Saved muxed video artifact");
+    }
+    format!(
+        "✅ Audio muxed into video: {url}\nLocal path: {output}\nNEXT: call review_video, then submit_final_answer with this .mp4 URL."
+    )
+}
+
 async fn execute_add_audio_with_state_claude(args: &Value, ctx: &ToolExecutionContext) -> String {
     let input_raw = args["input_file"].as_str().unwrap_or("");
     let input = match resolve_add_audio_input(input_raw, ctx).await {
         Ok(path) => path,
-        Err(error) => return format!("add_audio failed: {error}"),
+        Err(error) => return format!("❌ add_audio failed: {error}"),
     };
     let output_raw = args["output_file"].as_str().unwrap_or("");
-    let output = ensure_outputs_directory(output_raw);
-    let audio_file = resolve_local_path(args["audio_file"].as_str().unwrap_or(""));
-    crate::audio::add_audio(&input, &audio_file, &output)
-        .unwrap_or_else(|e| format!("add_audio failed: {}", e))
+    let output = if output_raw.is_empty() || output_raw.starts_with("http") {
+        hf_default_mux_output(ctx)
+    } else {
+        ensure_outputs_directory(output_raw)
+    };
+    let audio_file = hf_resolve_audio_path(args["audio_file"].as_str().unwrap_or(""), ctx).await;
+    match crate::audio::add_audio(&input, &audio_file, &output) {
+        Ok(_) => hf_persist_muxed_audio(output, &input, &audio_file, ctx).await,
+        Err(e) => format!("❌ add_audio failed: {e}"),
+    }
 }
 
 async fn execute_add_audio_with_state_gemini(
@@ -4251,20 +4776,28 @@ async fn execute_add_audio_with_state_gemini(
         .unwrap_or("");
     let input = match resolve_add_audio_input(input_raw, ctx).await {
         Ok(path) => path,
-        Err(error) => return format!("add_audio failed: {error}"),
+        Err(error) => return format!("❌ add_audio failed: {error}"),
     };
-    let output = ensure_outputs_directory(
-        args.get("output_file")
-            .and_then(|v| v.as_str())
-            .unwrap_or(""),
-    );
-    let audio_file = resolve_local_path(
+    let output_raw = args
+        .get("output_file")
+        .and_then(|v| v.as_str())
+        .unwrap_or("");
+    let output = if output_raw.is_empty() || output_raw.starts_with("http") {
+        hf_default_mux_output(ctx)
+    } else {
+        ensure_outputs_directory(output_raw)
+    };
+    let audio_file = hf_resolve_audio_path(
         args.get("audio_file")
             .and_then(|v| v.as_str())
             .unwrap_or(""),
-    );
-    crate::audio::add_audio(&input, &audio_file, &output)
-        .unwrap_or_else(|e| format!("add_audio failed: {}", e))
+        ctx,
+    )
+    .await;
+    match crate::audio::add_audio(&input, &audio_file, &output) {
+        Ok(_) => hf_persist_muxed_audio(output, &input, &audio_file, ctx).await,
+        Err(e) => format!("❌ add_audio failed: {e}"),
+    }
 }
 
 fn execute_add_audio_claude(args: &Value) -> String {
@@ -6604,18 +7137,21 @@ async fn reject_audio_only_final<S: AsRef<str>>(
     ctx: &ToolExecutionContext,
     files: &[S],
 ) -> Option<String> {
-    let has_audio = files.iter().any(|f| {
+    let ext_of = |raw: &str| {
         // Cloud URLs carry a presigned query string; Path::extension() on
-        // "...narration.mp3?X-Amz-..." returns "mp3?X-Amz-...", so the old
-        // check silently let audio-only finals through. Strip ?/# first.
-        let raw = f.as_ref();
+        // "...narration.mp3?X-Amz-..." returns "mp3?X-Amz-...".
         let without_query = raw.split(['?', '#']).next().unwrap_or(raw);
-        let ext = std::path::Path::new(without_query)
+        std::path::Path::new(without_query)
             .extension()
             .and_then(|e| e.to_str())
             .unwrap_or("")
-            .to_ascii_lowercase();
-        matches!(ext.as_str(), "mp3" | "wav" | "aac" | "m4a" | "ogg")
+            .to_ascii_lowercase()
+    };
+    let has_audio = files.iter().any(|f| {
+        matches!(
+            ext_of(f.as_ref()).as_str(),
+            "mp3" | "wav" | "aac" | "m4a" | "ogg"
+        )
     });
     if !has_audio {
         return None;
@@ -6633,11 +7169,43 @@ async fn reject_audio_only_final<S: AsRef<str>>(
             return None;
         }
     }
-    Some(
-        "submit_final_answer REJECTED: audio-only output is not a video deliverable. \
-         Call hyperframes_render to build the video, then add_audio, then submit_final_answer with the .mp4."
-            .to_string(),
-    )
+    let video_files: Vec<&str> = files
+        .iter()
+        .filter(|f| {
+            matches!(
+                ext_of((*f).as_ref()).as_str(),
+                "mp4" | "webm" | "mov" | "mkv"
+            )
+        })
+        .map(|f| f.as_ref())
+        .collect();
+    if video_files.is_empty() {
+        return Some(
+            "submit_final_answer REJECTED: no video stream in the output list. \
+             Call hyperframes_render to build the video, then add_audio, then submit_final_answer with the muxed .mp4."
+                .to_string(),
+        );
+    }
+    // A file named .mp4 can still be an audio-only ffmpeg result. Probe local
+    // videos; cloud URLs are probed by publish_output before publishing.
+    let local_video_ok = video_files.iter().any(|f| {
+        let without_query = f.split(['?', '#']).next().unwrap_or(f);
+        if std::path::Path::new(without_query).exists() {
+            crate::core::analyze_video(without_query)
+                .map(|m| m.has_video)
+                .unwrap_or(false)
+        } else {
+            true
+        }
+    });
+    if !local_video_ok {
+        return Some(
+            "submit_final_answer REJECTED: the .mp4 deliverable has NO video stream (it is audio-only). \
+             Pass the rendered/muxed video file, not narration.mp3."
+                .to_string(),
+        );
+    }
+    None
 }
 
 async fn execute_submit_final_answer_with_state_claude(
@@ -24051,6 +24619,7 @@ async fn execute_hyperframes_render_with_state_claude(
     let html = hf_default_css_vars(&html);
     let html = hf_strip_data_uri_css(&html);
     let html = hf_deterministic_scripts(&html);
+    let html = hf_normalize_composition_root(&html, resolution);
     let html = hf_rewrite_capture_urls(html, ctx).await;
     if let Some(error) = landing_page_media_gate(&html, ctx).await {
         return error;
@@ -24125,6 +24694,9 @@ async fn execute_hyperframes_render_with_state_claude(
     }
     match client.render_html(&html, resolution, filename, 1800).await {
         Ok(local_path) => {
+            if let Some(error) = hf_render_duration_error(&local_path, ctx).await {
+                return error;
+            }
             match crate::cloud_storage::upload_local_file_to_cloud(
                 &local_path,
                 "video/mp4",
@@ -24249,6 +24821,7 @@ async fn execute_hyperframes_render_with_state_gemini(
     let html = hf_default_css_vars(&html);
     let html = hf_strip_data_uri_css(&html);
     let html = hf_deterministic_scripts(&html);
+    let html = hf_normalize_composition_root(&html, resolution);
     let html = hf_rewrite_capture_urls(html, ctx).await;
     if let Some(error) = landing_page_media_gate(&html, ctx).await {
         return error;
@@ -24308,6 +24881,9 @@ async fn execute_hyperframes_render_with_state_gemini(
     }
     match client.render_html(&html, resolution, filename, 1800).await {
         Ok(local_path) => {
+            if let Some(error) = hf_render_duration_error(&local_path, ctx).await {
+                return error;
+            }
             match crate::cloud_storage::upload_local_file_to_cloud(
                 &local_path,
                 "video/mp4",

@@ -1386,6 +1386,8 @@ Do NOT use `hyperframes_catalog` or `hyperframes_add_block` for this service —
 2. generate_narration(lines=[...], voice="Emma", output_file="{output_dir}/narration.mp3", gap_seconds=0.35) — synthesize audio + get SCENE_TIMELINE_JSON. Call ONCE. If it errors, fix args and retry once. Do NOT fall back to per-line TTS. SELF-CHECK: speech coverage ≥ 0.6 (target 0.70-0.85). If lower, rewrite lines denser and re-run.
 3. Render ONE hyperframes_render(html, resolution) from the timeline:
    - Use a real capture URL from STEP 0.5 in an `<img>` or CSS background. If the gate says "no site capture is on record", call hyperframes_capture first.
+   - ONE root: the element carrying `data-composition-id` MUST also carry `data-width`, `data-height`, and `data-duration` = total audio duration. Scenes are direct children of that root. NEVER put `data-composition-id` on a scene — the renderer then treats that scene as the whole composition and truncates the video.
+   - Text elements must NOT carry `class="clip"` (that class is `position:absolute;inset:0`, which stacks the headline and body on top of each other and clips them). Put headline + body inside one centered `.content-layer`, max-width 85vw, on a subtle palette-tinted glass card over the capture.
    - Root data-duration = total audio duration. Scenes tile end-to-end, no gaps/overlaps.
    - Never cut mid-sentence. Last element enters by 50% of scene. No fade-to-black mid-sentence.
    - Text: 8-10% margins, max-width headlines, clamp() fonts, overflow-wrap:anywhere. Headlines 6-8 words max.
@@ -2729,6 +2731,7 @@ async fn deterministic_video_output(
     .flatten();
 
     let mut seen = std::collections::HashSet::new();
+    let mut silent_fallback: Option<(String, f64)> = None;
     for path in candidates {
         if !seen.insert(path.clone()) {
             continue;
@@ -2737,11 +2740,7 @@ async fn deterministic_video_output(
             Ok(meta) => meta,
             Err(_) => continue,
         };
-        if !meta.has_video
-            || !meta.has_audio
-            || meta.duration_seconds < 3.0
-            || flat_video_reject(&path).is_some()
-        {
+        if !meta.has_video || meta.duration_seconds < 3.0 || flat_video_reject(&path).is_some() {
             continue;
         }
         if let Some(expected) = expected_duration {
@@ -2755,6 +2754,15 @@ async fn deterministic_video_output(
                 );
                 continue;
             }
+        }
+        // A silent HyperFrames render is a valid visual track: publish_output
+        // will mux the narration into it. Keep it as a fallback behind any
+        // already-muxed candidate, instead of falling through to narration.mp3.
+        if !meta.has_audio {
+            if silent_fallback.is_none() {
+                silent_fallback = Some((path, meta.duration_seconds));
+            }
+            continue;
         }
         tracing::info!(
             workflow_id = %workflow_id,
@@ -2773,6 +2781,34 @@ async fn deterministic_video_output(
         )
         .bind(workflow_id)
         .bind(format!("Deterministic final output selected: {path}"))
+        .bind(details)
+        .execute(pool)
+        .await;
+        return Some(LocatedOutput {
+            canonical: path.clone(),
+            review_path: Some(path),
+        });
+    }
+    if let Some((path, duration)) = silent_fallback {
+        tracing::warn!(
+            workflow_id = %workflow_id,
+            path = %path,
+            "deterministic selector: only silent video found; publish_output will mux narration"
+        );
+        let details = json!({
+            "path": path,
+            "duration_seconds": duration,
+            "expected_duration_seconds": expected_duration,
+            "needs_audio_mux": true,
+        });
+        let _ = sqlx::query(
+            "INSERT INTO app_workflow_events (workflow_id, event_type, message, details)
+             VALUES ($1, 'output_selected', $2, $3)",
+        )
+        .bind(workflow_id)
+        .bind(format!(
+            "Deterministic final output selected (silent; mux narration): {path}"
+        ))
         .bind(details)
         .execute(pool)
         .await;
