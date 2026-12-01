@@ -956,6 +956,57 @@ async fn service_tool_deny(tool_name: &str, ctx: &ToolExecutionContext) -> Optio
     ))
 }
 
+/// Restore the signed capture URL when the model copied only the object path.
+///
+/// The capture manifest stores signed B2 URLs (the query string is what makes
+/// the private object readable). Models routinely copy the path and drop the
+/// `?x-id=...&X-Amz-...` suffix, which makes the image 403 and then trips the
+/// exact-URL gate. Replace any prefix/base form of a capture URL with the exact
+/// signed URL before the gate and the renderer see it.
+async fn hf_rewrite_capture_urls(html: String, ctx: &ToolExecutionContext) -> String {
+    let Some(wid) = ctx.workflow_id else {
+        return html;
+    };
+    let capture_manifest: Option<String> = sqlx::query_scalar(
+        "SELECT content FROM workflow_artifacts \
+         WHERE workflow_id = $1 AND stage = 'capture' \
+         ORDER BY created_at DESC LIMIT 1",
+    )
+    .bind(wid)
+    .fetch_optional(&ctx.app_state.db_pool)
+    .await
+    .ok()
+    .flatten();
+    let urls: Vec<String> = capture_manifest
+        .as_deref()
+        .and_then(|c| serde_json::from_str::<serde_json::Value>(c).ok())
+        .and_then(|v| v.get("urls").and_then(|u| u.as_array()).cloned())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|u| u.as_str().map(str::to_string))
+                .collect()
+        })
+        .unwrap_or_default();
+    let mut out = html;
+    for full in urls {
+        let base = full.split('?').next().unwrap_or(&full);
+        if base.is_empty() {
+            continue;
+        }
+        // Match the base plus any existing (possibly escaped) query string and
+        // replace the whole thing with the one signed URL. This avoids both the
+        // unsigned-URL 403 and duplicated `?query` when the model already
+        // copied most of the signature.
+        let pattern = format!(r#"{}{}[^\s"'<>)]*"#, regex::escape(base), "");
+        if let Ok(re) = regex::Regex::new(&pattern) {
+            out = re.replace_all(&out, full.as_str()).to_string();
+        } else if out.contains(base) {
+            out = out.replace(base, &full);
+        }
+    }
+    out
+}
+
 /// Landing-page samples must show the prospect's actual product, not just
 /// typography or a particle field. Capture is a real tool that uploads site
 /// screenshots to cloud storage; when the model skips it, the render is
@@ -23953,6 +24004,7 @@ async fn execute_hyperframes_render_with_state_claude(
     let html = hf_default_css_vars(&html);
     let html = hf_strip_data_uri_css(&html);
     let html = hf_deterministic_scripts(&html);
+    let html = hf_rewrite_capture_urls(html, ctx).await;
     if let Some(error) = landing_page_media_gate(&html, ctx).await {
         return error;
     }
@@ -24150,6 +24202,7 @@ async fn execute_hyperframes_render_with_state_gemini(
     let html = hf_default_css_vars(&html);
     let html = hf_strip_data_uri_css(&html);
     let html = hf_deterministic_scripts(&html);
+    let html = hf_rewrite_capture_urls(html, ctx).await;
     if let Some(error) = landing_page_media_gate(&html, ctx).await {
         return error;
     }
