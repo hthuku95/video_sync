@@ -47,13 +47,14 @@ fn worker_count() -> usize {
 }
 
 fn lease_minutes() -> i32 {
-    // Short lease: the 60s renewal ticker keeps it fresh; a short window means
-    // fast crash detection. Must exceed one renewal interval comfortably.
+    // The 60s renewal ticker keeps this fresh. 20 minutes leaves room for a
+    // transient DB/network blip without handing a live workflow to another
+    // worker mid-generation; a genuinely dead worker is still reclaimed.
     std::env::var("AGENTIC_LEASE_MINUTES")
         .ok()
         .and_then(|v| v.trim().parse::<i32>().ok())
         .filter(|&v| v >= 2 && v <= 120)
-        .unwrap_or(10)
+        .unwrap_or(20)
 }
 
 fn poll_interval_secs() -> u64 {

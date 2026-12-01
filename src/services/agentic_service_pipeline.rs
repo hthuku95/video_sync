@@ -1376,10 +1376,16 @@ Use the extracted content to understand:
 - Brand colors, tone, and style
 - Call-to-action and target audience
 
+## STEP 0.5: CAPTURE THE REAL PRODUCT VISUALS (MANDATORY)
+Call `hyperframes_capture(url="{url}")`. This returns real screenshots of the site and uploads them to the cloud. The render gate REQUIRES at least one of those exact cloud URLs inside an `<img>`, `<video>`, or CSS `background`/`background-image: url(...)`. Stock photos, Pexels images, data URIs, and text/particle-only compositions are rejected before render. Keep the capture URL list; you will paste one into the composition.
+
+Do NOT use `hyperframes_catalog` or `hyperframes_add_block` for this service — write the composition HTML directly from the timeline and the captured visuals.
+
 ## MANDATORY TOOL SEQUENCE (NARRATION-FIRST — DO NOT SKIP OR REORDER)
 1. generate_video_script(topic, duration, style, tone) — plan {scene_count} scenes (20-25s each), one narration line per scene (1-3 sentences). Target 70-85% speech coverage. Each scene names 2-3 HyperFrames features from: VFX shaders, Slug typography, d3 charts, GSAP, Lottie, audio-reactive motion, masks, CSS parallax. At least 3 distinct features across the video.
 2. generate_narration(lines=[...], voice="Emma", output_file="{output_dir}/narration.mp3", gap_seconds=0.35) — synthesize audio + get SCENE_TIMELINE_JSON. Call ONCE. If it errors, fix args and retry once. Do NOT fall back to per-line TTS. SELF-CHECK: speech coverage ≥ 0.6 (target 0.70-0.85). If lower, rewrite lines denser and re-run.
 3. Render ONE hyperframes_render(html, resolution) from the timeline:
+   - Use a real capture URL from STEP 0.5 in an `<img>` or CSS background. If the gate says "no site capture is on record", call hyperframes_capture first.
    - Root data-duration = total audio duration. Scenes tile end-to-end, no gaps/overlaps.
    - Never cut mid-sentence. Last element enters by 50% of scene. No fade-to-black mid-sentence.
    - Text: 8-10% margins, max-width headlines, clamp() fonts, overflow-wrap:anywhere. Headlines 6-8 words max.

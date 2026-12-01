@@ -351,7 +351,7 @@ impl NvidiaNimClient {
             client: Client::builder()
                 // Long generations (550B tool calls) and 6-frame vision
                 // requests regularly exceed 60s under load.
-                .timeout(std::time::Duration::from_secs(150))
+                .timeout(std::time::Duration::from_secs(300))
                 .build()
                 .unwrap_or_default(),
             api_key,
@@ -374,7 +374,7 @@ impl NvidiaNimClient {
             client: Client::builder()
                 // Long generations (550B tool calls) and 6-frame vision
                 // requests regularly exceed 60s under load.
-                .timeout(std::time::Duration::from_secs(150))
+                .timeout(std::time::Duration::from_secs(300))
                 .build()
                 .unwrap_or_default(),
             api_key,
@@ -396,7 +396,11 @@ impl NvidiaNimClient {
             capabilities.audio
         );
         Self {
-            client: Client::new(),
+            client: Client::builder()
+                // Vision scoring must fail fast rather than hang the QA gate.
+                .timeout(std::time::Duration::from_secs(120))
+                .build()
+                .unwrap_or_default(),
             api_key,
             model,
             capabilities,
@@ -450,7 +454,7 @@ impl NvidiaNimClient {
             "temperature": 0.1,
         });
 
-        let max_attempts = 5u32;
+        let max_attempts = 3u32;
         let mut last_err: Box<dyn std::error::Error + Send + Sync> =
             "NVIDIA NIM: no attempts made".into();
 
@@ -831,7 +835,7 @@ impl NvidiaNimClient {
             "temperature": 0.5,
         });
 
-        let max_attempts = 5u32;
+        let max_attempts = 3u32;
         let mut last_err: Box<dyn std::error::Error + Send + Sync> =
             "NVIDIA NIM: no attempts made".into();
 

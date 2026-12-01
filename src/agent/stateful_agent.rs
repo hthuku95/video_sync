@@ -3157,22 +3157,30 @@ async fn workflow_requires_artifacts(pool: &sqlx::PgPool, workflow_id: Option<uu
         Some(w) => w,
         None => return false,
     };
-    let row: Option<(serde_json::Value,)> =
+    let row: Result<Option<(serde_json::Value,)>, sqlx::Error> =
         sqlx::query_as("SELECT artifact_requirements FROM app_workflows WHERE id = $1")
             .bind(wid)
             .fetch_optional(pool)
-            .await
-            .unwrap_or(None);
-    match row {
-        None => false,
-        Some((reqs,)) => match &reqs {
-            serde_json::Value::Null => false,
-            serde_json::Value::Array(items) => !items.is_empty(),
-            serde_json::Value::Object(map) => {
-                map.values().any(|v| v == &serde_json::Value::Bool(true))
-            }
-            _ => false,
-        },
+            .await;
+    let (reqs,) = match row {
+        Ok(Some(v)) => v,
+        Ok(None) => return false,
+        Err(e) => {
+            // Fail closed. A transient DB error must not turn an artifact run
+            // into a "pure chat" run where prose is accepted as the answer.
+            tracing::warn!(
+                "artifact requirements lookup failed for workflow {}; failing closed: {}",
+                wid,
+                e
+            );
+            return true;
+        }
+    };
+    match &reqs {
+        serde_json::Value::Null => false,
+        serde_json::Value::Array(items) => !items.is_empty(),
+        serde_json::Value::Object(map) => map.values().any(|v| v == &serde_json::Value::Bool(true)),
+        _ => false,
     }
 }
 
@@ -3180,13 +3188,23 @@ async fn workflow_requires_artifacts(pool: &sqlx::PgPool, workflow_id: Option<uu
 /// Returns `Some(nudge)` when the loop must mandate tool calls and continue,
 /// `None` when the prose is acceptable as the final answer (chat semantics,
 /// salvaged artifact URLs present, nothing callable, or nudges exhausted).
-fn tool_mandate_nudge(_text: &str, tools_empty: bool, final_artifact_seen: bool) -> Option<String> {
+async fn tool_mandate_nudge(
+    ctx: &crate::agent::tool_executor::ToolExecutionContext,
+    _text: &str,
+    tools_empty: bool,
+    final_artifact_seen: bool,
+) -> Option<String> {
     if tools_empty || final_artifact_seen {
         // A successful submit_final_answer is the terminal artifact. Do not
         // keep nudging after it — the old code only accepted publish_output,
         // which is not a real tool, so every artifact run looped until it
         // exhausted its nudge budget and returned an error.
         return None;
+    }
+    // Name the exact step the orchestrator is waiting on. The generic nudge
+    // below is only a fallback for free-form workflows.
+    if let Some(nudge) = crate::agent::tool_executor::orchestrator_required_action(ctx).await {
+        return Some(nudge);
     }
     Some(
         "CRITICAL: this task is NOT complete — you have not successfully called \
@@ -3308,7 +3326,14 @@ where
                         }
                     };
                     if required {
-                        if let Some(nudge) = tool_mandate_nudge(&text, tools.is_empty(), final_artifact_seen) {
+                        if let Some(nudge) = tool_mandate_nudge(
+                            exec_context,
+                            &text,
+                            tools.is_empty(),
+                            final_artifact_seen,
+                        )
+                        .await
+                        {
                             nudges_used += 1;
                             tracing::warn!(
                                 "⚠️ Qwen answered in prose with zero tool calls (nudge {}/{}); mandating tools and continuing",
@@ -3551,7 +3576,14 @@ where
                         }
                     };
                     if required {
-                        if let Some(nudge) = tool_mandate_nudge(&text, tools.is_empty(), final_artifact_seen) {
+                        if let Some(nudge) = tool_mandate_nudge(
+                            exec_context,
+                            &text,
+                            tools.is_empty(),
+                            final_artifact_seen,
+                        )
+                        .await
+                        {
                             nudges_used += 1;
                             tracing::warn!(
                                 "⚠️ DeepSeek answered in prose with zero tool calls (nudge {}/{}); mandating tools and continuing",
@@ -3786,7 +3818,14 @@ where
                         }
                     };
                     if required {
-                        if let Some(nudge) = tool_mandate_nudge(&text, tools.is_empty(), final_artifact_seen) {
+                        if let Some(nudge) = tool_mandate_nudge(
+                            exec_context,
+                            &text,
+                            tools.is_empty(),
+                            final_artifact_seen,
+                        )
+                        .await
+                        {
                             nudges_used += 1;
                             tracing::warn!(
                                 "⚠️ NVIDIA NIM answered in prose with zero tool calls (nudge {}/{}); mandating tools and continuing",

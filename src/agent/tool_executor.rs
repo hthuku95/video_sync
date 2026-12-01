@@ -1763,6 +1763,30 @@ async fn orchestrator_step(ctx: &ToolExecutionContext) -> OrchestratorStep {
     }
 }
 
+/// Count how many times `tool` has been called since the last orchestrator
+/// step transition. Used to stop the registry from becoming an infinite
+/// catalog/add_block loop at the render step.
+async fn tool_calls_since_last_step(ctx: &ToolExecutionContext, tool: &str) -> i64 {
+    let Some(wid) = ctx.workflow_id else {
+        return 0;
+    };
+    sqlx::query_scalar(
+        "SELECT count(*) FROM app_workflow_events
+          WHERE workflow_id = $1
+            AND event_type = 'tool_trace'
+            AND message LIKE $2
+            AND created_at > COALESCE(
+                (SELECT max(created_at) FROM app_workflow_events
+                  WHERE workflow_id = $1 AND event_type = 'orchestrator_step'),
+                '1970-01-01'::timestamptz)",
+    )
+    .bind(wid)
+    .bind(format!("tool {tool} %"))
+    .fetch_one(&ctx.app_state.db_pool)
+    .await
+    .unwrap_or(0)
+}
+
 /// Block only tools whose position in the required sequence is mandatory.
 /// Research, skill and utility tools remain available in every step.
 async fn orchestrator_gate(name: &str, ctx: &ToolExecutionContext) -> Option<String> {
@@ -1771,10 +1795,37 @@ async fn orchestrator_gate(name: &str, ctx: &ToolExecutionContext) -> Option<Str
         return None;
     }
     let step = orchestrator_step(ctx).await;
+    let (catalog_calls, add_block_calls) = if mode == OrchestratorMode::Narrative {
+        (
+            tool_calls_since_last_step(ctx, "hyperframes_catalog").await,
+            tool_calls_since_last_step(ctx, "hyperframes_add_block").await,
+        )
+    } else {
+        (0, 0)
+    };
+    // The registry is a source of inspiration, not the composition itself.
+    // Once the render step is reached, allow a small budget and then force the
+    // model to write and render. Without this the model can spend the whole
+    // workflow adding blocks and never submit a video.
+    if mode == OrchestratorMode::Narrative
+        && step == OrchestratorStep::Render
+        && matches!(name, "hyperframes_catalog" | "hyperframes_add_block")
+        && (catalog_calls >= 2 || add_block_calls >= 1)
+    {
+        return Some(format!(
+            "🎼 ORCHESTRATOR (narrative mode): registry budget exhausted (catalog {} calls, add_block {} calls). \
+             STOP searching/adding blocks. Write the composition HTML now and call hyperframes_render. \
+             The render gate requires a real hyperframes_capture cloud URL in an <img>/<video>/background; \
+             if it says no capture is on record, call hyperframes_capture first.",
+            catalog_calls, add_block_calls
+        ));
+    }
     let blocked = match mode {
         OrchestratorMode::Narrative => match name {
             "generate_video_script" => step != OrchestratorStep::Script,
             "generate_narration" => step != OrchestratorStep::Narration,
+            "hyperframes_catalog" => step != OrchestratorStep::Render,
+            "hyperframes_add_block" => step != OrchestratorStep::Render,
             "hyperframes_render" => !matches!(
                 step,
                 OrchestratorStep::Render | OrchestratorStep::Mux | OrchestratorStep::Review
@@ -1816,6 +1867,43 @@ async fn orchestrator_gate(name: &str, ctx: &ToolExecutionContext) -> Option<Str
         ));
     }
     None
+}
+
+/// The single tool the model must call next, or `None` for free-form modes.
+/// The agent loops use this when the model answers in prose: instead of a
+/// generic "call a tool" nudge, they name the exact step the orchestrator is
+/// waiting on. This is what keeps a long render step from ending as prose.
+pub async fn orchestrator_required_action(ctx: &ToolExecutionContext) -> Option<String> {
+    let mode = orchestrator_mode(ctx).await;
+    if mode == OrchestratorMode::Other {
+        return None;
+    }
+    let step = orchestrator_step(ctx).await;
+    let mode_name = match mode {
+        OrchestratorMode::Narrative => "narrative",
+        OrchestratorMode::Clipping => "clipping",
+        OrchestratorMode::Other => "free",
+    };
+    let extra = match (mode, step) {
+        (OrchestratorMode::Narrative, OrchestratorStep::Render) => {
+            " The render gate requires a real hyperframes_capture cloud URL in an \
+             <img>/<video>/background; if it says no capture is on record, call \
+             hyperframes_capture first. Do NOT call hyperframes_catalog or \
+             hyperframes_add_block again."
+        }
+        (OrchestratorMode::Narrative, OrchestratorStep::Mux) => {
+            " Use add_audio(input_file=<render.mp4>, audio_file=<narration.mp3>, \
+             output_file=<output.mp4>) to mux the narration into the rendered video."
+        }
+        _ => "",
+    };
+    Some(format!(
+        "🎼 ORCHESTRATOR ({mode_name} mode): the workflow is at step '{}'. \
+         Your next response MUST be a tool call to {} — not prose.{}",
+        step.as_str(),
+        step.next_required(),
+        extra
+    ))
 }
 
 fn tool_succeeded(result: &str) -> bool {
@@ -1985,18 +2073,26 @@ async fn execute_skill_tool(
                     let mut out =
                         format!("Installed registry item '{name}'. Adapt these sources:\n");
                     if let Some(files) = value.get("files").and_then(|v| v.as_array()) {
-                        for file in files.iter().take(4) {
+                        // The full block source is large; feeding every file back
+                        // bloats the context and makes the model keep adding
+                        // blocks instead of composing. Give it the essentials.
+                        for file in files.iter().take(3) {
                             let file_name = file
                                 .get("name")
                                 .and_then(|v| v.as_str())
                                 .unwrap_or("block.html");
                             let text = file.get("text").and_then(|v| v.as_str()).unwrap_or("");
+                            let text: String = text.chars().take(1800).collect();
                             out.push_str(&format!("\n--- {file_name} ---\n{text}\n"));
                         }
                     }
                     if out.lines().count() <= 1 {
                         out.push_str(value.get("output").and_then(|v| v.as_str()).unwrap_or(""));
                     }
+                    out.push_str(
+                        "\nSTOP: do not call hyperframes_add_block again. Adapt the block \
+                         into your own composition and call hyperframes_render.",
+                    );
                     Some(out)
                 }
                 Err(error) => Some(format!("❌ {error}")),
