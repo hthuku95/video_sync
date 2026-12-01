@@ -252,29 +252,34 @@ impl HyperFramesClient {
             };
             let end = start + end_rel;
             let src = html[start..end].to_string();
-            // code is not media. Rewriting the injected GSAP/Three <script src>
-            // into assets/media_*.jpg made the library a broken image and the
-            // shim report missing_gsap_script on every retry. Links and iframes
-            // (fonts, stylesheets, embeds) are likewise not media.
+            // Code is not image media. Links and iframes (fonts, stylesheets,
+            // embeds) are not media either. GSAP/Three are bundled separately
+            // below as local .js assets so the offline renderer can load them.
             let tag_start = html[..start].rfind('<').unwrap_or(0);
             let tag_prefix = html[tag_start..start].to_ascii_lowercase();
-            if tag_prefix.starts_with("<script")
-                || tag_prefix.starts_with("<link")
-                || tag_prefix.starts_with("<iframe")
-            {
+            if tag_prefix.starts_with("<link") || tag_prefix.starts_with("<iframe") {
                 pos = end + 1;
                 continue;
             }
             let lower = src.to_ascii_lowercase();
-            if lower.ends_with(".js")
-                || lower.ends_with(".mjs")
-                || lower.ends_with(".css")
-                || lower.ends_with(".json")
+            let is_script = tag_prefix.starts_with("<script");
+            // Runtime libraries are code, but the renderer has no outbound
+            // network. Bundle GSAP/Three as local .js assets (kept in the name
+            // so the CLI still sees a gsap URL); skip every other script.
+            if is_script && !(lower.contains("gsap") || lower.contains("three")) {
+                pos = end + 1;
+                continue;
+            }
+            if !is_script
+                && (lower.ends_with(".js")
+                    || lower.ends_with(".mjs")
+                    || lower.ends_with(".css")
+                    || lower.ends_with(".json"))
             {
                 pos = end + 1;
                 continue;
             }
-            matches.push((start, end, src));
+            matches.push((start, end, src, is_script));
             pos = end + 1;
         }
         if matches.is_empty() {
@@ -283,7 +288,22 @@ impl HyperFramesClient {
 
         let mut out = html.to_string();
         let mut media = Vec::new();
-        for (start, end, url) in matches.into_iter().rev().take(12) {
+        // Always bundle runtime libraries (they live in <head>, so a plain
+        // "last 12" cap would drop them on a media-heavy page); cap images at
+        // 11. Apply replacements newest-first so earlier byte offsets stay
+        // valid.
+        let mut selected = Vec::new();
+        let mut media_only = Vec::new();
+        for m in matches {
+            if m.3 {
+                selected.push(m);
+            } else {
+                media_only.push(m);
+            }
+        }
+        selected.extend(media_only.into_iter().rev().take(11));
+        selected.sort_by(|a, b| b.0.cmp(&a.0));
+        for (start, end, url, is_script) in selected {
             let response = match self.client.get(&url).send().await {
                 Ok(r) if r.status().is_success() => r,
                 _ => continue,
@@ -306,7 +326,15 @@ impl HyperFramesClient {
             } else {
                 "jpg"
             };
-            let name = format!("media_{}.{}", uuid::Uuid::new_v4(), ext);
+            let name = if is_script {
+                if lower.contains("gsap") {
+                    "gsap.min.js".to_string()
+                } else {
+                    "three.min.js".to_string()
+                }
+            } else {
+                format!("media_{}.{}", uuid::Uuid::new_v4(), ext)
+            };
             media.push(serde_json::json!({
                 "name": name,
                 "data": base64::engine::general_purpose::STANDARD.encode(&bytes),
