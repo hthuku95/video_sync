@@ -251,7 +251,30 @@ impl HyperFramesClient {
                 break;
             };
             let end = start + end_rel;
-            matches.push((start, end, html[start..end].to_string()));
+            let src = html[start..end].to_string();
+            // code is not media. Rewriting the injected GSAP/Three <script src>
+            // into assets/media_*.jpg made the library a broken image and the
+            // shim report missing_gsap_script on every retry. Links and iframes
+            // (fonts, stylesheets, embeds) are likewise not media.
+            let tag_start = html[..start].rfind('<').unwrap_or(0);
+            let tag_prefix = html[tag_start..start].to_ascii_lowercase();
+            if tag_prefix.starts_with("<script")
+                || tag_prefix.starts_with("<link")
+                || tag_prefix.starts_with("<iframe")
+            {
+                pos = end + 1;
+                continue;
+            }
+            let lower = src.to_ascii_lowercase();
+            if lower.ends_with(".js")
+                || lower.ends_with(".mjs")
+                || lower.ends_with(".css")
+                || lower.ends_with(".json")
+            {
+                pos = end + 1;
+                continue;
+            }
+            matches.push((start, end, src));
             pos = end + 1;
         }
         if matches.is_empty() {
