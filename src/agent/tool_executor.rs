@@ -160,14 +160,19 @@ fn hf_ensure_runtime_scripts(html: &str) -> String {
         || lower.contains("three/")
         || lower.contains("webglrenderer")
         || lower.contains("three.min.js");
-    if uses_gsap && !lower.contains("gsap.min.js") && !lower.contains("gsap@") {
+    // Only a real external <script src=...gsap...> counts as loaded. A model
+    // comment or JS string containing "gsap@" used to suppress the injection
+    // while the lint still saw GSAP usage, causing an endless retry loop.
+    let has_gsap_script = regex::Regex::new(r#"(?i)<script[^>]+src=["'][^"']*gsap[^"']*["']"#)
+        .map(|re| re.is_match(html))
+        .unwrap_or(false);
+    let has_three_script = regex::Regex::new(r#"(?i)<script[^>]+src=["'][^"']*three[^"']*["']"#)
+        .map(|re| re.is_match(html))
+        .unwrap_or(false);
+    if uses_gsap && !has_gsap_script {
         inject.push_str(&format!("<script src=\"{HF_GSAP_CDN}\"></script>"));
     }
-    if uses_three
-        && !lower.contains("three.min.js")
-        && !lower.contains("three@")
-        && !lower.contains("three.module")
-    {
+    if uses_three && !has_three_script {
         inject.push_str(&format!("<script src=\"{HF_THREE_CDN}\"></script>"));
     }
     inject.push_str(hf_runtime_shim());
@@ -993,8 +998,12 @@ async fn landing_page_media_gate(html: &str, ctx: &ToolExecutionContext) -> Opti
         );
     }
     let has_img = lower.contains("<img") || lower.contains("<video") || lower.contains("<image");
-    let has_bg = (lower.contains("background-image") || lower.contains("background:"))
-        && lower.contains("url(");
+    // `background:` plus any `url(` matched the Google Fonts @import and let a
+    // typography-only composition through. Require a url() inside the same
+    // background declaration, which is what an actual hero/product image uses.
+    let has_bg = regex::Regex::new(r#"(?i)background(?:-image)?\s*:\s*[^;{}]*url\("#)
+        .map(|re| re.is_match(&lower))
+        .unwrap_or(false);
     if has_img || has_bg {
         return None;
     }
@@ -23792,7 +23801,6 @@ async fn execute_hyperframes_render_with_state_claude(
     let html = hf_default_css_vars(&html);
     let html = hf_strip_data_uri_css(&html);
     let html = hf_deterministic_scripts(&html);
-    let html = hf_ensure_runtime_scripts(&html);
     if let Some(error) = landing_page_media_gate(&html, ctx).await {
         return error;
     }
@@ -23801,6 +23809,10 @@ async fn execute_hyperframes_render_with_state_claude(
     }
     // Owner policy: every media asset must be stored in a cloud bucket.
     let html = cloudify_composition_media(&html, ctx).await;
+    // Inject the runtime AFTER media cloudification. If a cloudifier rewrites
+    // the model's <script src=gsap> to a media URL, the shim reports
+    // missing_gsap_script forever; re-asserting the CDN script here is cheap.
+    let html = hf_ensure_runtime_scripts(&html);
 
     // CONTENT-ADDRESSED IDEMPOTENCY: a workflow can render MANY compositions
     // (one per scene). Keying the cache by stage only ("render") made every
@@ -23986,7 +23998,6 @@ async fn execute_hyperframes_render_with_state_gemini(
     let html = hf_default_css_vars(&html);
     let html = hf_strip_data_uri_css(&html);
     let html = hf_deterministic_scripts(&html);
-    let html = hf_ensure_runtime_scripts(&html);
     if let Some(error) = landing_page_media_gate(&html, ctx).await {
         return error;
     }
@@ -23995,6 +24006,10 @@ async fn execute_hyperframes_render_with_state_gemini(
     }
     // Owner policy: every media asset must be stored in a cloud bucket.
     let html = cloudify_composition_media(&html, ctx).await;
+    // Inject the runtime AFTER media cloudification. If a cloudifier rewrites
+    // the model's <script src=gsap> to a media URL, the shim reports
+    // missing_gsap_script forever; re-asserting the CDN script here is cheap.
+    let html = hf_ensure_runtime_scripts(&html);
 
     // Content-addressed cache (see Claude twin): one cache entry per distinct
     // HTML composition, not one per workflow.
