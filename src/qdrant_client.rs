@@ -123,7 +123,12 @@ impl QdrantClient {
         url: String,
         api_key: Option<String>,
     ) -> Result<Self, Box<dyn std::error::Error + Send + Sync>> {
-        let mut client_builder = Qdrant::from_url(&url);
+        // A reset Qdrant connection used to hang crawl search for 10+ minutes.
+        // Bound the transport so a dead vector store fails fast and the agent
+        // can continue with the raw crawl text.
+        let mut client_builder = Qdrant::from_url(&url)
+            .timeout(std::time::Duration::from_secs(20))
+            .connect_timeout(std::time::Duration::from_secs(5));
 
         if let Some(key) = api_key.clone() {
             client_builder = client_builder.api_key(key);

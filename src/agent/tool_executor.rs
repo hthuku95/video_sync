@@ -22902,7 +22902,15 @@ async fn execute_vectorize_crawled_content_with_state_claude(
         .and_then(|v| v.as_array())
         .map(|a| a.clone())
         .unwrap_or_default();
-    execute_vectorize_crawled_content_inner(feature_tag, &pages, &ctx.app_state).await
+    match tokio::time::timeout(
+        Duration::from_secs(60),
+        execute_vectorize_crawled_content_inner(feature_tag, &pages, &ctx.app_state),
+    )
+    .await
+    {
+        Ok(result) => result,
+        Err(_) => "Error: crawled-content vectorization timed out after 60s (Qdrant or embedding provider unavailable). Proceed with the browserbase crawl text already in your context; do not retry this tool.".to_string(),
+    }
 }
 
 async fn execute_vectorize_crawled_content_with_state_gemini(
@@ -22918,7 +22926,15 @@ async fn execute_vectorize_crawled_content_with_state_gemini(
         .and_then(|v| v.as_array())
         .cloned()
         .unwrap_or_default();
-    execute_vectorize_crawled_content_inner(feature_tag, &pages, &ctx.app_state).await
+    match tokio::time::timeout(
+        Duration::from_secs(60),
+        execute_vectorize_crawled_content_inner(feature_tag, &pages, &ctx.app_state),
+    )
+    .await
+    {
+        Ok(result) => result,
+        Err(_) => "Error: crawled-content vectorization timed out after 60s (Qdrant or embedding provider unavailable). Proceed with the browserbase crawl text already in your context; do not retry this tool.".to_string(),
+    }
 }
 
 pub(crate) async fn execute_vectorize_crawled_content_inner(
@@ -23057,7 +23073,15 @@ async fn execute_search_crawled_content_with_state_claude(
         .and_then(|v| v.as_str())
         .unwrap_or("");
     let limit = args.get("limit").and_then(|v| v.as_u64()).unwrap_or(5) as usize;
-    execute_search_crawled_content_inner(query, feature_tag, limit, &ctx.app_state).await
+    match tokio::time::timeout(
+        Duration::from_secs(20),
+        execute_search_crawled_content_inner(query, feature_tag, limit, &ctx.app_state),
+    )
+    .await
+    {
+        Ok(result) => result,
+        Err(_) => "Error: crawled-content search timed out after 20s (Qdrant or embedding provider unavailable). Proceed with the browserbase crawl text already in your context; do not retry this tool.".to_string(),
+    }
 }
 
 async fn execute_search_crawled_content_with_state_gemini(
@@ -23070,7 +23094,15 @@ async fn execute_search_crawled_content_with_state_gemini(
         .and_then(|v| v.as_str())
         .unwrap_or("");
     let limit = args.get("limit").and_then(|v| v.as_u64()).unwrap_or(5) as usize;
-    execute_search_crawled_content_inner(query, feature_tag, limit, &ctx.app_state).await
+    match tokio::time::timeout(
+        Duration::from_secs(20),
+        execute_search_crawled_content_inner(query, feature_tag, limit, &ctx.app_state),
+    )
+    .await
+    {
+        Ok(result) => result,
+        Err(_) => "Error: crawled-content search timed out after 20s (Qdrant or embedding provider unavailable). Proceed with the browserbase crawl text already in your context; do not retry this tool.".to_string(),
+    }
 }
 
 pub(crate) async fn execute_search_crawled_content_inner(
