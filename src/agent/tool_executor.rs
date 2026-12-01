@@ -150,8 +150,55 @@ fn hf_default_css_vars(html: &str) -> String {
     out
 }
 
+/// Markup with comment/style/inline-script **bodies** removed, keeping the
+/// tags. A model that writes `<script src="...gsap...">` inside an inline
+/// script (or a FIX comment) used to fool the "already loaded" regex while the
+/// CLI parser correctly saw no external script, so the runtime was never
+/// injected and every render failed `missing_gsap_script`.
+fn hf_script_markup(html: &str) -> String {
+    let mut out = String::with_capacity(html.len());
+    let mut rest = html;
+    while let Some(start) = rest.find('<') {
+        out.push_str(&rest[..start]);
+        let lower = rest[start..].to_ascii_lowercase();
+        if lower.starts_with("<!--") {
+            let Some(end) = rest[start..].find("-->") else {
+                break;
+            };
+            rest = &rest[start + end + 3..];
+            continue;
+        }
+        if lower.starts_with("<script") || lower.starts_with("<style") {
+            let is_script = lower.starts_with("<script");
+            let close_tag = if is_script { "</script>" } else { "</style>" };
+            let Some(open_end_rel) = rest[start..].find('>') else {
+                break;
+            };
+            let open_end = start + open_end_rel + 1;
+            out.push_str(&rest[start..open_end]);
+            let inner = rest[open_end..].to_ascii_lowercase();
+            let Some(close_rel) = inner.find(close_tag) else {
+                break;
+            };
+            let close = open_end + close_rel;
+            out.push_str(&rest[close..close + close_tag.len()]);
+            rest = &rest[close + close_tag.len()..];
+            continue;
+        }
+        let Some(end_rel) = rest[start..].find('>') else {
+            out.push_str(&rest[start..]);
+            break;
+        };
+        out.push_str(&rest[start..start + end_rel + 1]);
+        rest = &rest[start + end_rel + 1..];
+    }
+    out.push_str(rest);
+    out
+}
+
 /// Ensure the runtime libraries and deterministic shim exist in the document.
-/// Idempotent: a model-authored CDN tag is respected rather than duplicated.
+/// Idempotent: a real model-authored CDN tag is respected rather than
+/// duplicated.
 fn hf_ensure_runtime_scripts(html: &str) -> String {
     let lower = html.to_ascii_lowercase();
     let mut inject = String::new();
@@ -160,14 +207,14 @@ fn hf_ensure_runtime_scripts(html: &str) -> String {
         || lower.contains("three/")
         || lower.contains("webglrenderer")
         || lower.contains("three.min.js");
-    // Only a real external <script src=...gsap...> counts as loaded. A model
-    // comment or JS string containing "gsap@" used to suppress the injection
-    // while the lint still saw GSAP usage, causing an endless retry loop.
+    // Scan real markup only: comments and inline script/style bodies are not
+    // evidence that an external library is loaded.
+    let markup = hf_script_markup(html);
     let has_gsap_script = regex::Regex::new(r#"(?i)<script[^>]+src=["'][^"']*gsap[^"']*["']"#)
-        .map(|re| re.is_match(html))
+        .map(|re| re.is_match(&markup))
         .unwrap_or(false);
     let has_three_script = regex::Regex::new(r#"(?i)<script[^>]+src=["'][^"']*three[^"']*["']"#)
-        .map(|re| re.is_match(html))
+        .map(|re| re.is_match(&markup))
         .unwrap_or(false);
     if uses_gsap && !has_gsap_script {
         inject.push_str(&format!("<script src=\"{HF_GSAP_CDN}\"></script>"));
