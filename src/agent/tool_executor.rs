@@ -1004,13 +1004,48 @@ async fn landing_page_media_gate(html: &str, ctx: &ToolExecutionContext) -> Opti
     let has_bg = regex::Regex::new(r#"(?i)background(?:-image)?\s*:\s*[^;{}]*url\("#)
         .map(|re| re.is_match(&lower))
         .unwrap_or(false);
-    if has_img || has_bg {
-        return None;
+    if !has_img && !has_bg {
+        return Some(
+            "❌ hyperframes_render REJECTED: landing-page samples must include the prospect's real hero or product screenshot. Call hyperframes_capture(\"<prospect url>\") first, then use one of the returned cloud image URLs in an <img> or CSS background. A typography-only or particles-only composition is not acceptable for this service. Rebuild with the product visual and call hyperframes_render again."
+                .to_string(),
+        );
     }
-    Some(
-        "❌ hyperframes_render REJECTED: landing-page samples must include the prospect's real hero or product screenshot. Call hyperframes_capture(\"<prospect url>\") first, then use one of the returned cloud image URLs in an <img> or CSS background. A typography-only or particles-only composition is not acceptable for this service. Rebuild with the product visual and call hyperframes_render again."
-            .to_string(),
+
+    // Require one of the exact cloud URLs that hyperframes_capture uploaded.
+    // This rejects stock/Pexels-only and text-only compositions: the sample
+    // must show the prospect's own product, not a generic visual.
+    let capture_manifest: Option<String> = sqlx::query_scalar(
+        "SELECT content FROM workflow_artifacts          WHERE workflow_id = $1 AND stage = 'capture'          ORDER BY created_at DESC LIMIT 1",
     )
+    .bind(wid)
+    .fetch_optional(&ctx.app_state.db_pool)
+    .await
+    .ok()
+    .flatten();
+    let capture_urls: Vec<String> = capture_manifest
+        .as_deref()
+        .and_then(|c| serde_json::from_str::<serde_json::Value>(c).ok())
+        .and_then(|v| v.get("urls").and_then(|u| u.as_array()).cloned())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|u| u.as_str().map(str::to_string))
+                .collect()
+        })
+        .unwrap_or_default();
+    if capture_urls.is_empty() {
+        return Some(
+            "❌ hyperframes_render REJECTED: no site capture is on record for this sample. Call hyperframes_capture(\"<prospect url>\") first, then use one of the returned cloud image URLs in an <img> or CSS background. Do not use stock or generated imagery for a landing-page product sample."
+                .to_string(),
+        );
+    }
+    let unescaped = html.replace("&amp;", "&");
+    if !capture_urls.iter().any(|u| unescaped.contains(u)) {
+        return Some(
+            "❌ hyperframes_render REJECTED: use one of the exact cloud image URLs returned by hyperframes_capture in the composition's <img> or CSS background. Stock imagery, a different URL, or a text-only layout is not acceptable for a landing-page product sample."
+                .to_string(),
+        );
+    }
+    None
 }
 
 /// Blender is only usable on a GPU-backed deployment. The CPU media node has
@@ -1987,6 +2022,7 @@ async fn execute_skill_tool(
                     );
                     out.push_str("\nCloud assets:\n");
                     let mut uploaded = 0;
+                    let mut cloud_urls: Vec<String> = Vec::new();
                     if let Some(files) = value.get("files").and_then(|v| v.as_array()) {
                         for file in files.iter().take(8) {
                             let name = file
@@ -2028,6 +2064,7 @@ async fn execute_skill_tool(
                                 upload_tool_output_to_cloud(&temp_str, ctx).await
                             {
                                 out.push_str(&format!("- {name}: {cloud_url}\n"));
+                                cloud_urls.push(cloud_url);
                                 uploaded += 1;
                             }
                             let _ = std::fs::remove_file(&temp);
@@ -2035,6 +2072,25 @@ async fn execute_skill_tool(
                     }
                     if uploaded == 0 {
                         out.push_str("- (no assets uploaded — use Pexels media tools and the site's palette instead)\n");
+                    }
+                    if let Some(wid) = ctx.workflow_id {
+                        if !cloud_urls.is_empty() {
+                            let payload = serde_json::json!({
+                                "urls": cloud_urls,
+                                "source_url": url,
+                            });
+                            let _ = crate::services::workflow_artifact::WorkflowArtifact::save(
+                                &ctx.app_state.db_pool,
+                                wid,
+                                "capture",
+                                "capture_manifest",
+                                Some(&payload.to_string()),
+                                None,
+                                None,
+                                &serde_json::json!({}),
+                            )
+                            .await;
+                        }
                     }
                     Some(out)
                 }
