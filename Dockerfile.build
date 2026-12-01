@@ -29,7 +29,16 @@ COPY --from=planner /app/recipe.json recipe.json
 COPY --from=planner /app/Cargo.lock Cargo.lock
 RUN cargo chef cook --release --recipe-path recipe.json
 COPY . .
+# The CI image repeatedly shipped a 7-day-old binary even though `cargo build`
+# ran: the crate fingerprint considered the copied sources unchanged. Touch
+# every source and clean the package so the final binary is always linked from
+# this checkout, then assert the new code is actually inside it.
+RUN grep -q "data URIs are not allowed" src/agent/tool_executor.rs
+RUN find src -name '*.rs' -exec touch {} +
+RUN cargo clean -p video_editor
 RUN cargo build --release
+RUN grep -a -q "data URIs are not allowed" target/release/video_editor
+RUN grep -a -q "crawled-content search timed out" target/release/video_editor
 
 FROM debian:trixie-slim AS runtime
 RUN apt-get update && apt-get install -y --no-install-recommends \
