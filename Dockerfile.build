@@ -52,7 +52,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     espeak-ng \
     libsndfile1 \
     && pip3 install --no-cache-dir --break-system-packages \
-       yt-dlp awscli kokoro-onnx soundfile fastapi 'uvicorn[standard]' numpy 'misaki[en]' \
+       yt-dlp awscli kokoro-onnx soundfile fastapi 'uvicorn[standard]' numpy \
     && rm -rf /var/lib/apt/lists/*
 
 # Kokoro-82M (Apache-2.0) default narration provider. The sidecar only starts
