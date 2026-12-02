@@ -33,8 +33,8 @@ fi
 # Kokoro-82M TTS sidecar. Only the worker that sets KOKORO_SIDECAR=1 starts it;
 # the API/education containers keep the same image without the model memory.
 if [ "$KOKORO_SIDECAR" = "1" ]; then
-    export OMP_NUM_THREADS="${KOKORO_THREADS:-2}"
-    export ORT_NUM_THREADS="${KOKORO_THREADS:-2}"
+    export OMP_NUM_THREADS="${KOKORO_THREADS:-1}"
+    export ORT_NUM_THREADS="${KOKORO_THREADS:-1}"
     echo "entrypoint: starting Kokoro TTS sidecar on 127.0.0.1:8765 (threads=$OMP_NUM_THREADS)"
     python3 /app/kokoro_server.py 2>&1 | tee -a /tmp/kokoro.log &
     KOKORO_PID=$!
