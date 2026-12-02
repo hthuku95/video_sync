@@ -12128,6 +12128,8 @@ async fn cleanup_narration_temps(paths: &[String]) {
 /// storyboard. Now it falls through to the keyless provider, and when
 /// `KEYLESS_TTS_FIRST=1` it skips the slow microservice entirely.
 async fn synthesize_narration_line(
+    kokoro: Option<&crate::kokoro_client::KokoroClient>,
+    gemini_api_key: Option<&str>,
     vibevoice: Option<&crate::vibevoice_client::VibeVoiceClient>,
     line: &str,
     voice: &str,
@@ -12136,6 +12138,29 @@ async fn synthesize_narration_line(
     keyless_first: bool,
 ) -> Result<Vec<u8>, String> {
     let mut last_error = String::new();
+
+    // Provider order: Kokoro -> Gemini 2.5 Flash TTS -> VibeVoice -> keyless.
+    // The legacy KEYLESS_TTS_FIRST override only applies when neither of the
+    // two preferred providers is configured.
+    let keyless_first = keyless_first && kokoro.is_none() && gemini_api_key.is_none();
+
+    if let Some(client) = kokoro {
+        match client.synthesize(line, voice, 1.0).await {
+            Ok(bytes) if bytes.len() >= 1_000 => return Ok(bytes),
+            Ok(bytes) => last_error = format!("Kokoro returned only {} bytes", bytes.len()),
+            Err(e) => last_error = format!("Kokoro: {e}"),
+        }
+    }
+
+    if let Some(api_key) = gemini_api_key {
+        match crate::gemini_tts::synthesize(api_key, line, voice).await {
+            Ok(bytes) if bytes.len() >= 1_000 => return Ok(bytes),
+            Ok(bytes) => {
+                last_error = format!("{last_error}; Gemini TTS only {} bytes", bytes.len())
+            }
+            Err(e) => last_error = format!("{last_error}; Gemini TTS: {e}"),
+        }
+    }
 
     if keyless_first {
         match crate::keyless_tts::synthesize(line, keyless_lang).await {
@@ -12291,8 +12316,15 @@ async fn execute_generate_narration_with_state(args: &Value, ctx: &ToolExecution
 
     let keyless_lang = crate::keyless_tts::lang_for_voice(&voice);
     let keyless_first = crate::keyless_tts::first() && crate::keyless_tts::enabled();
-    if ctx.app_state.vibevoice_client.is_none() && !crate::keyless_tts::enabled() {
-        return "❌ generate_narration needs a TTS provider (VIBEVOICE_SERVICE_URL or keyless TTS)"
+    let gemini_api_key = std::env::var("GEMINI_API_KEY")
+        .ok()
+        .filter(|k| !k.trim().is_empty());
+    if ctx.app_state.kokoro_client.is_none()
+        && gemini_api_key.is_none()
+        && ctx.app_state.vibevoice_client.is_none()
+        && !crate::keyless_tts::enabled()
+    {
+        return "❌ generate_narration needs a TTS provider (Kokoro, GEMINI_API_KEY, VIBEVOICE_SERVICE_URL, or keyless TTS)"
             .to_string();
     }
 
@@ -12311,6 +12343,8 @@ async fn execute_generate_narration_with_state(args: &Value, ctx: &ToolExecution
         // minutes. The chain therefore ends in the keyless provider instead of
         // aborting the whole storyboard.
         let bytes = match synthesize_narration_line(
+            ctx.app_state.kokoro_client.as_ref(),
+            gemini_api_key.as_deref(),
             ctx.app_state.vibevoice_client.as_ref(),
             line,
             &voice,

@@ -49,10 +49,22 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     curl \
     python3 \
     python3-pip \
-    && pip3 install --no-cache-dir --break-system-packages yt-dlp awscli \
+    espeak-ng \
+    libsndfile1 \
+    && pip3 install --no-cache-dir --break-system-packages \
+       yt-dlp awscli kokoro-onnx soundfile fastapi 'uvicorn[standard]' numpy 'misaki[en]' \
     && rm -rf /var/lib/apt/lists/*
 
+# Kokoro-82M (Apache-2.0) default narration provider. The sidecar only starts
+# when KOKORO_SIDECAR=1 (worker1), so API/education containers keep the same
+# image without paying the model memory cost.
+RUN curl -fL --retry 3 -o /app/kokoro-v1.0.onnx \
+       https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.1/kokoro-v1.0.onnx \
+    && curl -fL --retry 3 -o /app/voices-v1.0.bin \
+       https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.1/voices-v1.0.bin
+
 COPY --from=builder /app/target/release/video_editor /usr/local/bin/video_editor
+COPY src/kokoro_server.py /app/kokoro_server.py
 COPY entrypoint.sh /entrypoint.sh
 RUN chmod +x /entrypoint.sh && mkdir -p /app/outputs /app/uploads /app/downloads
 WORKDIR /app

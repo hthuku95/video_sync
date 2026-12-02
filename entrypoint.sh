@@ -30,4 +30,22 @@ if [ "$BATCH_MODE" = "true" ]; then
     echo "entrypoint: BATCH_MODE=true - processing one SQS message"
 fi
 
+# Kokoro-82M TTS sidecar. Only the worker that sets KOKORO_SIDECAR=1 starts it;
+# the API/education containers keep the same image without the model memory.
+if [ "$KOKORO_SIDECAR" = "1" ]; then
+    echo "entrypoint: starting Kokoro TTS sidecar on 127.0.0.1:8765"
+    python3 /app/kokoro_server.py >/tmp/kokoro.log 2>&1 &
+    KOKORO_PID=$!
+    for _ in $(seq 1 90); do
+        if curl -sf http://127.0.0.1:8765/health >/dev/null 2>&1; then
+            echo "entrypoint: Kokoro ready (pid $KOKORO_PID)"
+            break
+        fi
+        sleep 1
+    done
+    if ! curl -sf http://127.0.0.1:8765/health >/dev/null 2>&1; then
+        echo "entrypoint: WARNING Kokoro did not become ready; see /tmp/kokoro.log"
+    fi
+fi
+
 exec "$@"

@@ -52,6 +52,8 @@ pub mod utils;
 pub mod vector_db;
 pub mod vertex_multimodal_embeddings;
 pub mod vibevoice_client;
+pub mod kokoro_client;
+pub mod gemini_tts;
 pub mod voyage_embeddings;
 pub mod x402;
 pub mod youtube_analytics_client;
@@ -99,6 +101,7 @@ pub struct AppState {
     pub pexels_client: Option<pexels_client::PexelsClient>,
     pub elevenlabs_client: Option<elevenlabs_client::ElevenLabsClient>,
     pub vibevoice_client: Option<vibevoice_client::VibeVoiceClient>,
+    pub kokoro_client: Option<kokoro_client::KokoroClient>,
     pub blender_mcp_client: Option<blender_mcp_client::BlenderMCPClient>,
     pub hyperframes_client: Option<hyperframes_client::HyperFramesClient>,
     pub r2_client: Option<std::sync::Arc<storage::StorageRouter>>,

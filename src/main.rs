@@ -52,6 +52,8 @@ mod utils; // 🔧 Utility modules (FFmpeg utilities, etc.)
 mod vector_db;
 mod vertex_multimodal_embeddings;
 mod vibevoice_client; // 🎤 VibeVoice microservice — TTS + transcription
+mod kokoro_client; // 🎙️ Kokoro-82M TTS (default narration provider)
+mod gemini_tts; // 🎙️ Gemini 2.5 Flash TTS (second narration provider)
 mod voyage_embeddings;
 mod x402; // 💰 x402 HTTP-402 payment protocol (USDC on Base)
 mod youtube_analytics_client; // 📊 YouTube Analytics API for metrics and insights
@@ -91,6 +93,7 @@ pub struct AppState {
     pub pexels_client: Option<pexels_client::PexelsClient>,
     pub elevenlabs_client: Option<elevenlabs_client::ElevenLabsClient>, // 🎙️ Audio generation
     pub vibevoice_client: Option<vibevoice_client::VibeVoiceClient>, // 🎤 Shared TTS + transcription microservice
+    pub kokoro_client: Option<kokoro_client::KokoroClient>, // 🎙️ Kokoro-82M TTS (default narration)
     pub blender_mcp_client: Option<blender_mcp_client::BlenderMCPClient>, // 🎨 3D rendering + Manim
     pub hyperframes_client: Option<hyperframes_client::HyperFramesClient>, // 🎬 CPU rendering (education + landing_page)
     pub r2_client: Option<Arc<storage::StorageRouter>>, // ☁️ R2 primary + S3 fallback router
@@ -582,6 +585,7 @@ async fn main() {
             None
         }
     };
+    let kokoro_client = kokoro_client::KokoroClient::from_env();
 
     // Initialize YouTube client if API key is provided
     let youtube_client = match std::env::var("YOUTUBE_API_KEY").ok() {
@@ -793,6 +797,7 @@ async fn main() {
         pexels_client,
         elevenlabs_client,
         vibevoice_client,
+        kokoro_client,
         blender_mcp_client,
         hyperframes_client,
         r2_client,
