@@ -12145,16 +12145,38 @@ async fn synthesize_narration_line(
     let keyless_first = keyless_first && kokoro.is_none() && gemini_api_key.is_none();
 
     if let Some(client) = kokoro {
+        let started = std::time::Instant::now();
         match client.synthesize(line, voice, 1.0).await {
-            Ok(bytes) if bytes.len() >= 1_000 => return Ok(bytes),
-            Ok(bytes) => last_error = format!("Kokoro returned only {} bytes", bytes.len()),
-            Err(e) => last_error = format!("Kokoro: {e}"),
+            Ok(bytes) if bytes.len() >= 1_000 => {
+                tracing::info!(
+                    "🎙️ narration provider=kokoro bytes={} ms={}",
+                    bytes.len(),
+                    started.elapsed().as_millis()
+                );
+                return Ok(bytes);
+            }
+            Ok(bytes) => {
+                last_error = format!("Kokoro returned only {} bytes", bytes.len());
+                tracing::warn!("Kokoro produced only {} bytes after {}ms", bytes.len(), started.elapsed().as_millis());
+            }
+            Err(e) => {
+                last_error = format!("Kokoro: {e}");
+                tracing::warn!("Kokoro failed after {}ms: {e}", started.elapsed().as_millis());
+            }
         }
     }
 
     if let Some(api_key) = gemini_api_key {
+        let started = std::time::Instant::now();
         match crate::gemini_tts::synthesize(api_key, line, voice).await {
-            Ok(bytes) if bytes.len() >= 1_000 => return Ok(bytes),
+            Ok(bytes) if bytes.len() >= 1_000 => {
+                tracing::info!(
+                    "🎙️ narration provider=gemini bytes={} ms={}",
+                    bytes.len(),
+                    started.elapsed().as_millis()
+                );
+                return Ok(bytes);
+            }
             Ok(bytes) => {
                 last_error = format!("{last_error}; Gemini TTS only {} bytes", bytes.len())
             }
@@ -12163,8 +12185,16 @@ async fn synthesize_narration_line(
     }
 
     if keyless_first {
+        let started = std::time::Instant::now();
         match crate::keyless_tts::synthesize(line, keyless_lang).await {
-            Ok(bytes) if bytes.len() >= 1_000 => return Ok(bytes),
+            Ok(bytes) if bytes.len() >= 1_000 => {
+                tracing::info!(
+                    "🎙️ narration provider=keyless bytes={} ms={}",
+                    bytes.len(),
+                    started.elapsed().as_millis()
+                );
+                return Ok(bytes);
+            }
             Ok(bytes) => last_error = format!("keyless TTS returned only {} bytes", bytes.len()),
             Err(e) => last_error = format!("keyless TTS: {e}"),
         }
@@ -12172,11 +12202,19 @@ async fn synthesize_narration_line(
 
     if let Some(client) = vibevoice {
         for attempt in 0..3 {
+            let started = std::time::Instant::now();
             match client
                 .text_to_speech_base64(line, voice, "mp3", None, Some(metadata.clone()))
                 .await
             {
-                Ok(bytes) if bytes.len() >= 1_000 => return Ok(bytes),
+                Ok(bytes) if bytes.len() >= 1_000 => {
+                    tracing::info!(
+                        "🎙️ narration provider=vibevoice bytes={} ms={}",
+                        bytes.len(),
+                        started.elapsed().as_millis()
+                    );
+                    return Ok(bytes);
+                }
                 Ok(bytes) => last_error = format!("only {} bytes of audio", bytes.len()),
                 Err(e) => last_error = e.to_string(),
             }
@@ -12187,8 +12225,16 @@ async fn synthesize_narration_line(
     }
 
     if !keyless_first && crate::keyless_tts::enabled() {
+        let started = std::time::Instant::now();
         match crate::keyless_tts::synthesize(line, keyless_lang).await {
-            Ok(bytes) if bytes.len() >= 1_000 => return Ok(bytes),
+            Ok(bytes) if bytes.len() >= 1_000 => {
+                tracing::info!(
+                    "🎙️ narration provider=keyless bytes={} ms={}",
+                    bytes.len(),
+                    started.elapsed().as_millis()
+                );
+                return Ok(bytes);
+            }
             Ok(bytes) => {
                 last_error = format!("{last_error}; keyless TTS only {} bytes", bytes.len())
             }

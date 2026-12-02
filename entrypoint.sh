@@ -34,7 +34,7 @@ fi
 # the API/education containers keep the same image without the model memory.
 if [ "$KOKORO_SIDECAR" = "1" ]; then
     echo "entrypoint: starting Kokoro TTS sidecar on 127.0.0.1:8765"
-    python3 /app/kokoro_server.py >/tmp/kokoro.log 2>&1 &
+    python3 /app/kokoro_server.py 2>&1 | tee -a /tmp/kokoro.log &
     KOKORO_PID=$!
     for _ in $(seq 1 90); do
         if curl -sf http://127.0.0.1:8765/health >/dev/null 2>&1; then
@@ -43,7 +43,17 @@ if [ "$KOKORO_SIDECAR" = "1" ]; then
         fi
         sleep 1
     done
-    if ! curl -sf http://127.0.0.1:8765/health >/dev/null 2>&1; then
+    if curl -sf http://127.0.0.1:8765/health >/dev/null 2>&1; then
+        t0=$(date +%s%3N)
+        curl -sS -X POST http://127.0.0.1:8765/tts \
+            -H 'Content-Type: application/json' \
+            -d '{"text":"Kokoro voice check. This is the default narration voice.","voice":"bf_emma","speed":1.0,"lang":"en-gb"}' \
+            -o /tmp/kokoro_selftest.wav
+        rc=$?
+        t1=$(date +%s%3N)
+        bytes=$(wc -c < /tmp/kokoro_selftest.wav 2>/dev/null || echo 0)
+        echo "entrypoint: Kokoro self-test rc=$rc bytes=$bytes ms=$((t1-t0))"
+    else
         echo "entrypoint: WARNING Kokoro did not become ready; see /tmp/kokoro.log"
     fi
 fi
