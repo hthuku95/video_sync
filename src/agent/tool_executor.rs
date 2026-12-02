@@ -404,8 +404,12 @@ fn hf_resolution_dims(resolution: Option<&str>) -> (&'static str, &'static str) 
 /// Put timed text back in normal flow, centre it, wrap it, and place it on a
 /// palette-aware glass card so it stays readable over a real product capture.
 const HF_READABILITY_CSS: &str = r#"<style id="hf-readability">
-.content-layer{display:flex!important;flex-direction:column!important;align-items:center!important;justify-content:center!important;width:100%!important;height:100%!important;padding:5vh 6vw!important;gap:1.15rem!important;box-sizing:border-box!important}
-.scene-title.clip,.scene-body.clip,.code-block.clip,.badge.clip,.cta-btn.clip,.metric.clip{position:static!important;inset:auto!important;width:auto!important;height:auto!important;max-width:min(88vw,1400px)!important;margin:0 auto!important;white-space:normal!important;overflow-wrap:break-word!important;text-align:center!important;line-height:1.18!important}
+.scene-bg{opacity:1!important;background-size:cover!important;background-position:center!important}
+.content-layer{left:6vw!important;right:auto!important;top:50%!important;transform:translateY(-50%)!important;width:min(44vw,700px)!important;max-width:700px!important;height:auto!important;display:block!important;padding:0!important;text-align:left!important;box-sizing:border-box!important;z-index:10!important}
+.content-layer .glass-card{text-align:left!important}
+.content-layer h1{font-size:clamp(30px,3.9vw,52px)!important;line-height:1.12!important}
+.content-layer p{font-size:clamp(16px,1.8vw,22px)!important;line-height:1.45!important}
+.scene-title.clip,.scene-body.clip,.code-block.clip,.badge.clip,.cta-btn.clip,.metric.clip{position:static!important;inset:auto!important;width:auto!important;height:auto!important;max-width:100%!important;margin:0 0 .65rem!important;white-space:normal!important;overflow-wrap:break-word!important;text-align:left!important;line-height:1.18!important}
 .scene-title.clip{font-size:clamp(30px,3.4vw,54px)!important;color:var(--fg,#1a1815)!important;background:color-mix(in srgb,var(--bg,#fbfaf7) 88%,transparent)!important;padding:.32em .55em!important;border-radius:14px!important;backdrop-filter:blur(7px)!important;box-shadow:0 16px 44px rgba(0,0,0,.12)!important}
 .scene-body.clip{font-size:clamp(18px,1.9vw,28px)!important;color:var(--fg,#1a1815)!important;background:color-mix(in srgb,var(--bg,#fbfaf7) 86%,transparent)!important;padding:.45em .75em!important;border-radius:12px!important;backdrop-filter:blur(7px)!important;box-shadow:0 12px 30px rgba(0,0,0,.10)!important}
 </style>"#;
@@ -577,7 +581,13 @@ fn hf_normalize_composition_root(html: &str, resolution: Option<&str>) -> String
             let is_text = class.split_whitespace().any(|c| {
                 matches!(
                     c,
-                    "scene-title" | "scene-body" | "code-block" | "badge" | "cta-btn" | "metric"
+                    "scene-title"
+                        | "scene-body"
+                        | "scene-bg"
+                        | "code-block"
+                        | "badge"
+                        | "cta-btn"
+                        | "metric"
                 )
             });
             if is_text
