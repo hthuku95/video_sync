@@ -252,16 +252,22 @@ fn hf_tag_spans(html: &str) -> Vec<(usize, usize)> {
     let mut spans = Vec::new();
     let mut i = 0usize;
     while i < bytes.len() {
+        if bytes[i] != b'<' {
+            i += 1;
+            // Advance to the next UTF-8 character boundary. Slicing
+            // html[i..] on a byte inside a multibyte character (e.g. an em
+            // dash in a headline) panicked the render task.
+            while i < bytes.len() && !html.is_char_boundary(i) {
+                i += 1;
+            }
+            continue;
+        }
         if html[i..].starts_with("<!--") {
             if let Some(rel) = html[i + 4..].find("-->") {
                 i += 4 + rel + 3;
             } else {
                 break;
             }
-            continue;
-        }
-        if bytes[i] != b'<' {
-            i += 1;
             continue;
         }
         let mut j = i + 1;
