@@ -333,6 +333,18 @@ pub enum NimResponse {
     ToolCalls(Vec<NimToolCall>),
 }
 
+/// Text/tool turns on the large reasoning models routinely exceed the old 300 s
+/// bound while producing a full multi-scene composition. Vision stays at its
+/// fail-fast 120 s bound.
+fn nim_text_timeout() -> std::time::Duration {
+    std::env::var("NVIDIA_NIM_TEXT_TIMEOUT_SECS")
+        .ok()
+        .and_then(|v| v.trim().parse::<u64>().ok())
+        .filter(|v| *v >= 30)
+        .map(std::time::Duration::from_secs)
+        .unwrap_or(std::time::Duration::from_secs(600))
+}
+
 impl NvidiaNimClient {
     /// Create a new text + tool-calling NIM client.
     /// Model from `NVIDIA_NIM_MODEL` env var (default: google/gemma-4-31b-it).
@@ -351,7 +363,7 @@ impl NvidiaNimClient {
             client: Client::builder()
                 // Long generations (550B tool calls) and 6-frame vision
                 // requests regularly exceed 60s under load.
-                .timeout(std::time::Duration::from_secs(300))
+                .timeout(nim_text_timeout())
                 .build()
                 .unwrap_or_default(),
             api_key,
@@ -374,7 +386,7 @@ impl NvidiaNimClient {
             client: Client::builder()
                 // Long generations (550B tool calls) and 6-frame vision
                 // requests regularly exceed 60s under load.
-                .timeout(std::time::Duration::from_secs(300))
+                .timeout(nim_text_timeout())
                 .build()
                 .unwrap_or_default(),
             api_key,

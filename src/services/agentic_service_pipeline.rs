@@ -1395,7 +1395,7 @@ Do NOT use `hyperframes_catalog` or `hyperframes_add_block` for this service —
    - NEVER call manim or blender — they are disabled. Report error if hyperframes fails.
 4. Mux: add_audio(input_file=<render.mp4>, audio_file="{output_dir}/narration.mp3", output_file="{output_dir}/output.mp4"). Do NOT call add_voiceover_to_video.
 5. POST-PRODUCTION (optional): trim/merge keeping timing; captions via transcribe_audio_url (never placeholders). No music masking narration.
-6. review_video(video_path_or_url, original_request=<brief>) — fix issues, re-render affected scenes only.
+6. review_video(video_path, original_request=<brief>) — fix issues, re-render affected scenes only.
 7. submit_final_answer(summary, output_files=[path]) — only after review passes
 
 ## TOOL FALLBACK CHAIN (if a rendering tool fails or is unavailable)
@@ -1435,7 +1435,7 @@ If a source URL is provided, use it as reference context for the product's look 
 2. generate_narration(lines=[<one line per scene>], voice="Emma", output_file="{output_dir}/narration.mp3", gap_seconds=0.35) — AUDIO-FIRST: this call returns the exact SCENE_TIMELINE_JSON that is the clock for the whole video. Call it ONCE with all scene lines; if it errors, fix the arguments and retry once. NEVER use add_voiceover_to_video or generate_text_to_speech for this service.
 3. Render each scene to EXACTLY its timeline duration: hyperframes_render(composition=(duration, palette.bg, global_css, timeline_js, scenes=[(start, duration, html, css, media)]), resolution=...) — PRIMARY (FULL HyperFrames feature access: UI mockups, device frames, screen flows; Blender is DISABLED — never call blender_*). call polyfork_search_assets for real 3D set pieces (buildings, vehicles, products, characters — import createAsset() or the GLB via three.js inside the composition; wait for load before the timeline starts)
 4. merge_videos the scene clips in narration order, then add_audio(input_file="{output_dir}/merged.mp4", audio_file="{output_dir}/narration.mp3", output_file="{output_dir}/output.mp4").
-5. review_video(video_path_or_url="{output_dir}/output.mp4", original_request="product_mockup video", expected_features=["audible narration","scene changes stay in sync with narration","no cropped or overflowing text","every scene implements the HyperFrames features named in its plan"]) — this runs the timestamped AV-sync QA; fix ONLY the flagged timestamps if it fails.
+5. review_video(video_path="{output_dir}/output.mp4", original_request="product_mockup video", expected_features=["audible narration","scene changes stay in sync with narration","no cropped or overflowing text","every scene implements the HyperFrames features named in its plan"]) — this runs the timestamped AV-sync QA; fix ONLY the flagged timestamps if it fails.
 6. submit_final_answer(summary="product_mockup video", output_files=["{output_dir}/output.mp4"])
 
 OUTPUT to: {output_dir}/
@@ -1507,7 +1507,7 @@ Before writing anything, research the topic using the web-crawling infrastructur
    - Keep EVERY scene inside its own duration; when merging, preserve the narration timeline exactly.
 4. merge_videos the scene clips in narration order, then add_audio(input_file="{out}/merged.mp4", audio_file="{out}/narration.mp3", output_file="{out}/output.mp4"). Do NOT call add_voiceover_to_video in this service — it creates a second, unsynchronized track.
 5. POST-PRODUCTION (optional polish): add real transcribed captions via transcribe_audio_url (never placeholder text), brand/logo, color and subtle music. Never change scene boundaries or mask narration. Text must fit with safe margins; no cropped words, no overlapping titles/formulas.
-6. review_video(video_path_or_url="{out}/output.mp4", original_request="{brief}", expected_features=["audible narration","scene changes stay in sync with narration","no cropped, truncated, or overlapping text","all formulas fully visible","no blank or partial frames","every scene implements the HyperFrames features named in its plan (at least 3 distinct features across the lesson, not just fades)"])
+6. review_video(video_path="{out}/output.mp4", original_request="{brief}", expected_features=["audible narration","scene changes stay in sync with narration","no cropped, truncated, or overlapping text","all formulas fully visible","no blank or partial frames","every scene implements the HyperFrames features named in its plan (at least 3 distinct features across the lesson, not just fades)"])
 7. submit_final_answer(summary="education video {title}", output_files=["{out}/output.mp4"])
 
 ## TOOL FALLBACK CHAIN (if a rendering tool fails or is unavailable)
@@ -1740,7 +1740,7 @@ That tool delegates to another agent. Call rendering tools directly.
 2. generate_narration(lines=[<one line per scene>], voice="Emma", output_file="{output_dir}/narration.mp3", gap_seconds=0.35) — AUDIO-FIRST: this call returns the exact SCENE_TIMELINE_JSON that is the clock for the whole video. Call it ONCE with all scene lines; if it errors, fix the arguments and retry once. NEVER use add_voiceover_to_video or generate_text_to_speech for this service.
 3. Render each scene to EXACTLY its timeline duration: hyperframes_render(composition=(duration, palette.bg, global_css, timeline_js, scenes=[(start, duration, html, css, media)]), resolution=...) — PRIMARY for all scenes (FULL HyperFrames feature access; Blender is DISABLED — never call blender_*). call polyfork_search_assets for real 3D set pieces (buildings, vehicles, products, characters — import createAsset() or the GLB via three.js inside the composition; wait for load before the timeline starts) render charts/diagrams/timelines with hyperframes_render (d3/CSS + GSAP); trim/pad each clip to the exact scene duration.
 4. merge_videos the scene clips in narration order, then add_audio(input_file="{output_dir}/merged.mp4", audio_file="{output_dir}/narration.mp3", output_file="{output_dir}/output.mp4").
-5. review_video(video_path_or_url="{output_dir}/output.mp4", original_request="business_explainer video", expected_features=["audible narration","scene changes stay in sync with narration","no cropped or overflowing text","every scene implements the HyperFrames features named in its plan"]) — this runs the timestamped AV-sync QA; fix ONLY the flagged timestamps if it fails.
+5. review_video(video_path="{output_dir}/output.mp4", original_request="business_explainer video", expected_features=["audible narration","scene changes stay in sync with narration","no cropped or overflowing text","every scene implements the HyperFrames features named in its plan"]) — this runs the timestamped AV-sync QA; fix ONLY the flagged timestamps if it fails.
 6. submit_final_answer(summary="business_explainer video", output_files=["{output_dir}/output.mp4"])
 
 OUTPUT to: {output_dir}/
@@ -1959,7 +1959,7 @@ That tool delegates to another agent and will NOT produce the correct output.
 2. generate_narration(lines=[<one line per scene>], voice="Emma", output_file="{out}/narration.mp3", gap_seconds=0.35) — AUDIO-FIRST: this call returns the exact SCENE_TIMELINE_JSON that is the clock for the whole video. Call it ONCE with all scene lines; if it errors, fix the arguments and retry once. NEVER use add_voiceover_to_video or generate_text_to_speech for this service.
 3. Render each scene to EXACTLY its timeline duration: hyperframes_render(composition=(duration, palette.bg, global_css, timeline_js, scenes=[(start, duration, html, css, media)]), resolution=...) — for equations, diagrams, step-through animations AND all title cards/transitions; use d3/CSS for diagrams and Slug typography for labels. Call polyfork_search_assets for any 3D-looking set piece. Trim/pad each clip to the exact scene duration.
 4. merge_videos the scene clips in narration order, then add_audio(input_file="{out}/merged.mp4", audio_file="{out}/narration.mp3", output_file="{out}/output.mp4").
-5. review_video(video_path_or_url="{out}/output.mp4", original_request="manim explainer {title}", expected_features=["audible narration","scene changes stay in sync with narration","no cropped or overflowing text","every scene implements the HyperFrames features named in its plan"]) — this runs the timestamped AV-sync QA; fix ONLY the flagged timestamps if it fails.
+5. review_video(video_path="{out}/output.mp4", original_request="manim explainer {title}", expected_features=["audible narration","scene changes stay in sync with narration","no cropped or overflowing text","every scene implements the HyperFrames features named in its plan"]) — this runs the timestamped AV-sync QA; fix ONLY the flagged timestamps if it fails.
 6. submit_final_answer(summary="manim explainer {title}", output_files=["{out}/output.mp4"])
 "#,
             duration = input.duration_seconds,
@@ -2007,7 +2007,7 @@ Use ONLY hyperframes_render for ALL visual content — every render call uploads
    g. Accent keywords may pop in without the hand (0.3s backOut). Camera holds while the viewer reads or content animates itself; hold-then-move is correct pacing, not lag.
    Renderer: hyperframes_render (FULL HyperFrames feature access for masks, reveals, GSAP camera moves). Its root data-duration and every scene's data-start/data-duration MUST equal the timeline.
 4. merge_videos the scene clips in narration order, then add_audio(input_file="{out}/merged.mp4", audio_file="{out}/narration.mp3", output_file="{out}/output.mp4").
-5. review_video(video_path_or_url="{out}/output.mp4", original_request="whiteboard animation {title}", expected_features=["audible narration","scene changes stay in sync with narration","no cropped or overflowing text","every scene implements the HyperFrames features named in its plan"]) — this runs the timestamped AV-sync QA; fix ONLY the flagged timestamps if it fails.
+5. review_video(video_path="{out}/output.mp4", original_request="whiteboard animation {title}", expected_features=["audible narration","scene changes stay in sync with narration","no cropped or overflowing text","every scene implements the HyperFrames features named in its plan"]) — this runs the timestamped AV-sync QA; fix ONLY the flagged timestamps if it fails.
 6. submit_final_answer(summary="whiteboard animation {title}", output_files=["{out}/output.mp4"])
 "#,
             duration = input.duration_seconds,
@@ -2046,7 +2046,7 @@ Use ONLY hyperframes_render for ALL visual content — every render call uploads
 2. generate_narration(lines=[<one line per scene>], voice="Emma", output_file="{out}/narration.mp3", gap_seconds=0.35) — AUDIO-FIRST: this call returns the exact SCENE_TIMELINE_JSON that is the clock for the whole video. Call it ONCE with all scene lines; if it errors, fix the arguments and retry once. NEVER use add_voiceover_to_video or generate_text_to_speech for this service.
 3. Render each scene to EXACTLY its timeline duration: hyperframes_render(composition=(duration, palette.bg, global_css, timeline_js, scenes=[(start, duration, html, css, media)]), resolution=...) — FULL HyperFrames feature access (Slug reveals, GSAP text timelines, VFX shaders, Lottie, masks...). Its root data-duration and every scene's data-start/data-duration MUST equal the timeline.
 4. merge_videos the scene clips in narration order, then add_audio(input_file="{out}/merged.mp4", audio_file="{out}/narration.mp3", output_file="{out}/output.mp4").
-5. review_video(video_path_or_url="{out}/output.mp4", original_request="kinetic typography {title}", expected_features=["audible narration","scene changes stay in sync with narration","no cropped or overflowing text","every scene implements the HyperFrames features named in its plan"]) — this runs the timestamped AV-sync QA; fix ONLY the flagged timestamps if it fails.
+5. review_video(video_path="{out}/output.mp4", original_request="kinetic typography {title}", expected_features=["audible narration","scene changes stay in sync with narration","no cropped or overflowing text","every scene implements the HyperFrames features named in its plan"]) — this runs the timestamped AV-sync QA; fix ONLY the flagged timestamps if it fails.
 6. submit_final_answer(summary="kinetic typography {title}", output_files=["{out}/output.mp4"])
 "#,
             duration = input.duration_seconds,
@@ -2085,7 +2085,7 @@ Use ONLY hyperframes_render for ALL visual content — every render call uploads
 2. generate_narration(lines=[<one line per scene>], voice="Emma", output_file="{out}/narration.mp3", gap_seconds=0.35) — AUDIO-FIRST: this call returns the exact SCENE_TIMELINE_JSON that is the clock for the whole video. Call it ONCE with all scene lines; if it errors, fix the arguments and retry once. NEVER use add_voiceover_to_video or generate_text_to_speech for this service.
 3. Render each scene to EXACTLY its timeline duration: hyperframes_render(composition=(duration, palette.bg, global_css, timeline_js, scenes=[(start, duration, html, css, media)]), resolution=...) — FULL HyperFrames feature access (d3 animated charts, counters, icon layouts, transitions). Its root data-duration and every scene's data-start/data-duration MUST equal the timeline.
 4. merge_videos the scene clips in narration order, then add_audio(input_file="{out}/merged.mp4", audio_file="{out}/narration.mp3", output_file="{out}/output.mp4").
-5. review_video(video_path_or_url="{out}/output.mp4", original_request="animated infographic {title}", expected_features=["audible narration","scene changes stay in sync with narration","no cropped or overflowing text","every scene implements the HyperFrames features named in its plan"]) — this runs the timestamped AV-sync QA; fix ONLY the flagged timestamps if it fails.
+5. review_video(video_path="{out}/output.mp4", original_request="animated infographic {title}", expected_features=["audible narration","scene changes stay in sync with narration","no cropped or overflowing text","every scene implements the HyperFrames features named in its plan"]) — this runs the timestamped AV-sync QA; fix ONLY the flagged timestamps if it fails.
 6. submit_final_answer(summary="animated infographic {title}", output_files=["{out}/output.mp4"])
 "#,
             duration = input.duration_seconds,
@@ -2124,7 +2124,7 @@ Use ONLY hyperframes_render for ALL visual content — every render call uploads
 2. generate_narration(lines=[<one line per scene>], voice="Emma", output_file="{out}/narration.mp3", gap_seconds=0.35) — AUDIO-FIRST: this call returns the exact SCENE_TIMELINE_JSON that is the clock for the whole video. Call it ONCE with all scene lines; if it errors, fix the arguments and retry once. NEVER use add_voiceover_to_video or generate_text_to_speech for this service.
 3. Render each scene to EXACTLY its timeline duration: hyperframes_render(composition=(duration, palette.bg, global_css, timeline_js, scenes=[(start, duration, html, css, media)]), resolution=...) — for algorithms, data structures, step-through animations AND all title cards/transitions; use d3/CSS + GSAP for step-through visuals. Call polyfork_search_assets for any 3D-looking set piece. Trim/pad each clip to the exact scene duration.
 4. merge_videos the scene clips in narration order, then add_audio(input_file="{out}/merged.mp4", audio_file="{out}/narration.mp3", output_file="{out}/output.mp4").
-5. review_video(video_path_or_url="{out}/output.mp4", original_request="algorithm visualization {title}", expected_features=["audible narration","scene changes stay in sync with narration","no cropped or overflowing text","every scene implements the HyperFrames features named in its plan"]) — this runs the timestamped AV-sync QA; fix ONLY the flagged timestamps if it fails.
+5. review_video(video_path="{out}/output.mp4", original_request="algorithm visualization {title}", expected_features=["audible narration","scene changes stay in sync with narration","no cropped or overflowing text","every scene implements the HyperFrames features named in its plan"]) — this runs the timestamped AV-sync QA; fix ONLY the flagged timestamps if it fails.
 6. submit_final_answer(summary="algorithm visualization {title}", output_files=["{out}/output.mp4"])
 "#,
             duration = input.duration_seconds,
@@ -2163,7 +2163,7 @@ Use ONLY hyperframes_render for ALL visual content — every render call uploads
 2. generate_narration(lines=[<one line per scene>], voice="Emma", output_file="{out}/narration.mp3", gap_seconds=0.35) — AUDIO-FIRST: this call returns the exact SCENE_TIMELINE_JSON that is the clock for the whole video. Call it ONCE with all scene lines; if it errors, fix the arguments and retry once. NEVER use add_voiceover_to_video or generate_text_to_speech for this service.
 3. Render each scene to EXACTLY its timeline duration: hyperframes_render(composition=(duration, palette.bg, global_css, timeline_js, scenes=[(start, duration, html, css, media)]), resolution=...) — FULL HyperFrames feature access (d3 charts for traction/financials, GSAP milestone timelines, title cards, shaders). call polyfork_search_assets for real 3D set pieces (buildings, vehicles, products, characters — import createAsset() or the GLB via three.js inside the composition; wait for load before the timeline starts) Its root data-duration and every scene's data-start/data-duration MUST equal the timeline.
 4. merge_videos the scene clips in narration order, then add_audio(input_file="{out}/merged.mp4", audio_file="{out}/narration.mp3", output_file="{out}/output.mp4").
-5. review_video(video_path_or_url="{out}/output.mp4", original_request="investor pitch {title}", expected_features=["audible narration","scene changes stay in sync with narration","no cropped or overflowing text","every scene implements the HyperFrames features named in its plan"]) — this runs the timestamped AV-sync QA; fix ONLY the flagged timestamps if it fails.
+5. review_video(video_path="{out}/output.mp4", original_request="investor pitch {title}", expected_features=["audible narration","scene changes stay in sync with narration","no cropped or overflowing text","every scene implements the HyperFrames features named in its plan"]) — this runs the timestamped AV-sync QA; fix ONLY the flagged timestamps if it fails.
 6. submit_final_answer(summary="investor pitch {title}", output_files=["{out}/output.mp4"])
 "#,
             duration = input.duration_seconds,
@@ -2203,7 +2203,7 @@ Use ONLY hyperframes_render for ALL visual content — every render call uploads
 2. generate_narration(lines=[<one line per scene>], voice="Emma", output_file="{out}/narration.mp3", gap_seconds=0.35) — AUDIO-FIRST: this call returns the exact SCENE_TIMELINE_JSON that is the clock for the whole video. Call it ONCE with all scene lines; if it errors, fix the arguments and retry once. NEVER use add_voiceover_to_video or generate_text_to_speech for this service.
 3. Render each scene to EXACTLY its timeline duration: hyperframes_render(composition=(duration, palette.bg, global_css, timeline_js, scenes=[(start, duration, html, css, media)]), resolution=...) — FULL HyperFrames feature access (d3 stats charts, counters, month-by-month GSAP timelines). call polyfork_search_assets for real 3D set pieces (buildings, vehicles, products, characters — import createAsset() or the GLB via three.js inside the composition; wait for load before the timeline starts) Its root data-duration and every scene's data-start/data-duration MUST equal the timeline.
 4. merge_videos the scene clips in narration order, then add_audio(input_file="{out}/merged.mp4", audio_file="{out}/narration.mp3", output_file="{out}/output.mp4").
-5. review_video(video_path_or_url="{out}/output.mp4", original_request="year in review {title}", expected_features=["audible narration","scene changes stay in sync with narration","no cropped or overflowing text","every scene implements the HyperFrames features named in its plan"]) — this runs the timestamped AV-sync QA; fix ONLY the flagged timestamps if it fails.
+5. review_video(video_path="{out}/output.mp4", original_request="year in review {title}", expected_features=["audible narration","scene changes stay in sync with narration","no cropped or overflowing text","every scene implements the HyperFrames features named in its plan"]) — this runs the timestamped AV-sync QA; fix ONLY the flagged timestamps if it fails.
 6. submit_final_answer(summary="year in review {title}", output_files=["{out}/output.mp4"])
 "#,
             duration = input.duration_seconds,
@@ -2244,7 +2244,7 @@ Use ONLY hyperframes_render for ALL visual content — every render call uploads
 2. generate_narration(lines=[<one line per scene>], voice="Emma", output_file="{out}/narration.mp3", gap_seconds=0.35) — AUDIO-FIRST: this call returns the exact SCENE_TIMELINE_JSON that is the clock for the whole video. Call it ONCE with all scene lines; if it errors, fix the arguments and retry once. NEVER use add_voiceover_to_video or generate_text_to_speech for this service.
 3. Render each scene to EXACTLY its timeline duration: hyperframes_render(composition=(duration, palette.bg, global_css, timeline_js, scenes=[(start, duration, html, css, media)]), resolution=...) — FULL HyperFrames feature access (CSS 3D isometric layers, perspective/parallax; CPU-safe, never GPU tools). call polyfork_search_assets for real 3D set pieces (buildings, vehicles, products, characters — import createAsset() or the GLB via three.js inside the composition; wait for load before the timeline starts) Its root data-duration and every scene's data-start/data-duration MUST equal the timeline.
 4. merge_videos the scene clips in narration order, then add_audio(input_file="{out}/merged.mp4", audio_file="{out}/narration.mp3", output_file="{out}/output.mp4").
-5. review_video(video_path_or_url="{out}/output.mp4", original_request="isometric explainer {title}", expected_features=["audible narration","scene changes stay in sync with narration","no cropped or overflowing text","every scene implements the HyperFrames features named in its plan"]) — this runs the timestamped AV-sync QA; fix ONLY the flagged timestamps if it fails.
+5. review_video(video_path="{out}/output.mp4", original_request="isometric explainer {title}", expected_features=["audible narration","scene changes stay in sync with narration","no cropped or overflowing text","every scene implements the HyperFrames features named in its plan"]) — this runs the timestamped AV-sync QA; fix ONLY the flagged timestamps if it fails.
 6. submit_final_answer(summary="isometric explainer {title}", output_files=["{out}/output.mp4"])
 "#,
             duration = input.duration_seconds,
@@ -2649,6 +2649,64 @@ async fn deterministic_video_output(
     workflow_id: uuid::Uuid,
     pool: &sqlx::PgPool,
 ) -> Option<LocatedOutput> {
+    // The mux artifact is the canonical deliverable. add_audio has already
+    // validated video+audio and uploaded it. The API finalizer runs on a
+    // different disk than the worker, so scanning output_dir only finds the
+    // narration there and discards the real video. Download the latest mux and
+    // select it before any local scan.
+    if let Ok(Some(url)) = sqlx::query_scalar::<_, String>(
+        "SELECT storage_url FROM workflow_artifacts
+          WHERE workflow_id = $1 AND stage = 'mux' AND storage_url IS NOT NULL
+          ORDER BY updated_at DESC LIMIT 1",
+    )
+    .bind(workflow_id)
+    .fetch_optional(pool)
+    .await
+    {
+        let local = format!("/tmp/vs_dl/final_mux_{workflow_id}.mp4");
+        let downloaded = match reqwest::get(&url).await {
+            Ok(resp) if resp.status().is_success() => match resp.bytes().await {
+                Ok(bytes) if bytes.len() > 50_000 => tokio::fs::write(&local, &bytes).await.is_ok(),
+                _ => false,
+            },
+            _ => false,
+        };
+        if downloaded {
+            if let Ok(meta) = crate::core::analyze_video(&local) {
+                if meta.has_video
+                    && meta.has_audio
+                    && meta.duration_seconds >= 3.0
+                    && flat_video_reject(&local).is_none()
+                {
+                    tracing::info!(
+                        workflow_id = %workflow_id,
+                        %url,
+                        "🎯 deterministic final output selected: mux artifact"
+                    );
+                    let details = json!({
+                        "path": &url,
+                        "local_path": &local,
+                        "source": "mux_artifact",
+                        "duration_seconds": meta.duration_seconds,
+                        "bytes": std::fs::metadata(&local).map(|m| m.len()).unwrap_or(0),
+                    });
+                    let _ = sqlx::query(
+                        "INSERT INTO app_workflow_events (workflow_id, event_type, message, details)
+                         VALUES ($1, 'output_selected', $2, $3)",
+                    )
+                    .bind(workflow_id)
+                    .bind("Deterministic final output selected: mux artifact")
+                    .bind(details)
+                    .execute(pool)
+                    .await;
+                    return Some(LocatedOutput {
+                        canonical: url,
+                        review_path: Some(local),
+                    });
+                }
+            }
+        }
+    }
     let mut candidates: Vec<String> = Vec::new();
     if let Ok(entries) = std::fs::read_dir(output_dir) {
         for entry in entries.flatten() {

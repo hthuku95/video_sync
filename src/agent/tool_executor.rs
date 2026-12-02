@@ -639,6 +639,23 @@ async fn hf_narration_duration(ctx: &ToolExecutionContext) -> Option<f64> {
 /// downstream muxing turns into either a truncated video or an audio-only
 /// deliverable. Fail at the render boundary with the exact expected length.
 async fn hf_render_duration_error(local_path: &str, ctx: &ToolExecutionContext) -> Option<String> {
+    // Per-scene services (education, product mockup) legitimately render one
+    // scene at a time and merge later; comparing each scene with the full
+    // narration would hard-loop them. Enforce full-length matching only for the
+    // single-composition landing-page sample.
+    let wid = ctx.workflow_id?;
+    let service: Option<String> = sqlx::query_scalar(
+        "SELECT COALESCE(metadata->>'service_type', metadata->>'service_slug')
+           FROM app_workflows WHERE id = $1",
+    )
+    .bind(wid)
+    .fetch_optional(&ctx.app_state.db_pool)
+    .await
+    .ok()
+    .flatten();
+    if !matches!(service.as_deref(), Some("landing_page")) {
+        return None;
+    }
     let expected = hf_narration_duration(ctx).await?;
     let meta = match crate::core::analyze_video(local_path) {
         Ok(meta) => meta,
@@ -11223,7 +11240,10 @@ fn extract_key_concepts(topic: &str) -> Vec<String> {
 
 /// View video by retrieving vectorized embeddings - WITH AppState (Claude version)
 async fn execute_view_video_with_state_claude(args: &Value, ctx: &ToolExecutionContext) -> String {
-    let video_path_input = args["video_path"].as_str().unwrap_or("");
+    let video_path_input = args["video_path"]
+        .as_str()
+        .or_else(|| args["video_path_or_url"].as_str())
+        .unwrap_or("");
 
     if video_path_input.is_empty() {
         return "❌ Error: video_path is required".to_string();
@@ -11340,6 +11360,7 @@ async fn execute_view_video_with_state_gemini(
     let video_path_input = args
         .get("video_path")
         .and_then(|v| v.as_str())
+        .or_else(|| args.get("video_path_or_url").and_then(|v| v.as_str()))
         .unwrap_or("");
 
     if video_path_input.is_empty() {
@@ -11456,7 +11477,10 @@ async fn execute_review_video_with_state_claude(
     args: &Value,
     ctx: &ToolExecutionContext,
 ) -> String {
-    let video_path_input = args["video_path"].as_str().unwrap_or("");
+    let video_path_input = args["video_path"]
+        .as_str()
+        .or_else(|| args["video_path_or_url"].as_str())
+        .unwrap_or("");
     let original_request = args["original_request"].as_str().unwrap_or("");
     let expected_features = args
         .get("expected_features")
@@ -11652,6 +11676,7 @@ async fn execute_review_video_with_state_gemini(
     let video_path_input = args
         .get("video_path")
         .and_then(|v| v.as_str())
+        .or_else(|| args.get("video_path_or_url").and_then(|v| v.as_str()))
         .unwrap_or("");
     let original_request = args
         .get("original_request")

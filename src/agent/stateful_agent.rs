@@ -3764,12 +3764,17 @@ where
         .await
         .map_err(|e| tracing::warn!("⚠️ Compaction skipped: {}", e));
 
+        let nim_turn_timeout = std::env::var("NVIDIA_NIM_TURN_TIMEOUT_SECS")
+            .ok()
+            .and_then(|v| v.trim().parse::<u64>().ok())
+            .filter(|v| *v >= 30)
+            .unwrap_or(900);
         let response = timeout(
-            Duration::from_secs(300),
+            Duration::from_secs(nim_turn_timeout),
             nim_client.generate_single(messages, tools),
         )
         .await
-        .map_err(|_| "NVIDIA NIM timeout after 300s".to_string())?
+        .map_err(|_| format!("NVIDIA NIM timeout after {nim_turn_timeout}s"))?
         .map_err(|e| format!("NVIDIA NIM API error: {}", e))?;
 
         let (response, usage) = response;
