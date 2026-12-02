@@ -58,7 +58,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 # Kokoro-82M (Apache-2.0) default narration provider. The sidecar only starts
 # when KOKORO_SIDECAR=1 (worker1), so API/education containers keep the same
 # image without paying the model memory cost.
-RUN curl -fL --retry 3 -o /app/kokoro-v1.0.onnx \
+RUN mkdir -p /app \
+    && curl -fL --retry 3 -o /app/kokoro-v1.0.onnx \
        https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.1/kokoro-v1.0.onnx \
     && curl -fL --retry 3 -o /app/voices-v1.0.bin \
        https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.1/voices-v1.0.bin
