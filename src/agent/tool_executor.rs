@@ -593,7 +593,7 @@ fn hf_normalize_composition_root(html: &str, resolution: Option<&str>) -> String
     replacements.sort_by(|a, b| b.0.cmp(&a.0));
     let mut out = html.to_string();
     for (s, e, rep) in replacements {
-        if e <= out.len() {
+        if s <= e && e <= out.len() && out.is_char_boundary(s) && out.is_char_boundary(e) {
             out.replace_range(s..e, &rep);
         }
     }
@@ -886,14 +886,17 @@ fn normalize_hyperframes_html(html: &str, workflow_id: Option<uuid::Uuid>) -> St
     let segment = duration / scene_count as f64;
     let mut index = 0usize;
     let mut search = 0usize;
-    while let Some(rel) = out[search..]
-        .to_ascii_lowercase()
-        .find("class=\"scene")
-        .or_else(|| out[search..].to_ascii_lowercase().find("class=\"slide"))
-        .or_else(|| out[search..].to_ascii_lowercase().find("class=\"clip"))
-    {
+    while let Some(hay) = out.get(search..) {
+        let hay_lower = hay.to_ascii_lowercase();
+        let Some(rel) = hay_lower
+            .find("class=\"scene")
+            .or_else(|| hay_lower.find("class=\"slide"))
+            .or_else(|| hay_lower.find("class=\"clip"))
+        else {
+            break;
+        };
         let start = search + rel;
-        let Some(tag_end_rel) = out[start..].find('>') else {
+        let Some(tag_end_rel) = out.get(start..).and_then(|h| h.find('>')) else {
             break;
         };
         let tag_end = start + tag_end_rel;
@@ -912,7 +915,17 @@ fn normalize_hyperframes_html(html: &str, workflow_id: Option<uuid::Uuid>) -> St
         }
         out.replace_range(start..=tag_end, &tag);
         index += 1;
+        // `tag.len()` is the length of the REWRITTEN tag. Never assume the
+        // resulting byte offset is a char boundary in the new document; a
+        // scene whose text starts with an em dash used to panic here
+        // (`byte index 4280 is not a char boundary`).
         search = start + tag.len();
+        while search < out.len() && !out.is_char_boundary(search) {
+            search += 1;
+        }
+        if search >= out.len() {
+            break;
+        }
         if index >= scene_count + 4 {
             break;
         }
