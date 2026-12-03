@@ -656,7 +656,7 @@ impl NvidiaNimClient {
             }));
         }
 
-        let body = serde_json::json!({
+        let mut body = serde_json::json!({
             "model": self.model,
             "messages": [{"role": "user", "content": content}],
             // 4096: the VLM spends most of the budget on reasoning before it
@@ -664,6 +664,9 @@ impl NvidiaNimClient {
             "max_tokens": 4096,
             "temperature": 0.1,
         });
+        if let Some(effort) = self.glm_reasoning_effort() {
+            body["reasoning_effort"] = serde_json::json!(effort);
+        }
 
         let resp = {
             let _permit = match nim_gate().acquire().await {

@@ -16,7 +16,7 @@ use crate::nvidia_nim_client::NvidiaNimClient;
 use crate::qwen_client::QwenClient;
 use std::time::Duration;
 
-const PROVIDER_TIMEOUT: Duration = Duration::from_secs(120);
+const PROVIDER_TIMEOUT: Duration = Duration::from_secs(180);
 
 macro_rules! try_provider {
     ($client:expr, $prompt:expr, $name:expr, $fallback_label:expr) => {{
