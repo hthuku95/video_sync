@@ -747,6 +747,21 @@ impl NvidiaNimClient {
 
     // ─── Tool calling ────────────────────────────────────────────────────
 
+    /// Convert a Gemini-style property to a valid JSON-Schema object. Array
+    /// properties must carry a real schema in `items` (`{"type":"string"}`),
+    /// not a serialized PropertyDefinition under `type` — GLM-5.3-Flash's
+    /// validator rejects the latter with a bare 400 for the whole request.
+    fn property_to_openai(v: &crate::gemini_client::PropertyDefinition) -> serde_json::Value {
+        let mut prop = serde_json::json!({
+            "type": v.prop_type,
+            "description": v.description,
+        });
+        if let Some(ref items) = v.items {
+            prop["items"] = Self::property_to_openai(items);
+        }
+        prop
+    }
+
     fn to_openai_tools(decls: &[crate::gemini_client::FunctionDeclaration]) -> serde_json::Value {
         let tools: Vec<serde_json::Value> = decls
             .iter()
@@ -755,16 +770,7 @@ impl NvidiaNimClient {
                     .parameters
                     .properties
                     .iter()
-                    .map(|(k, v)| {
-                        let mut prop = serde_json::json!({
-                            "type": v.prop_type,
-                            "description": v.description,
-                        });
-                        if let Some(ref items) = v.items {
-                            prop["items"] = serde_json::json!({ "type": items });
-                        }
-                        (k.clone(), prop)
-                    })
+                    .map(|(k, v)| (k.clone(), Self::property_to_openai(v)))
                     .collect();
 
                 serde_json::json!({
@@ -1030,5 +1036,42 @@ fn detect_mime(bytes: &[u8]) -> &'static str {
         "image/webp"
     } else {
         "image/png"
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::gemini_client::{FunctionDeclaration, Parameters, PropertyDefinition};
+    use std::collections::HashMap;
+
+    #[test]
+    fn array_items_serialize_as_json_schema() {
+        let mut properties = HashMap::new();
+        properties.insert(
+            "clips".to_string(),
+            PropertyDefinition {
+                prop_type: "array".to_string(),
+                description: "clip urls".to_string(),
+                items: Some(Box::new(PropertyDefinition {
+                    prop_type: "string".to_string(),
+                    description: "clip url".to_string(),
+                    items: None,
+                })),
+            },
+        );
+        let decl = FunctionDeclaration {
+            name: "make_clips".to_string(),
+            description: "Make clips".to_string(),
+            parameters: Parameters {
+                param_type: "object".to_string(),
+                properties,
+                required: vec!["clips".to_string()],
+            },
+        };
+        let tools = NvidiaNimClient::to_openai_tools(&[decl]);
+        let items = &tools[0]["function"]["parameters"]["properties"]["clips"]["items"];
+        assert_eq!(items["type"], "string");
+        assert!(items["type"].is_string());
     }
 }
