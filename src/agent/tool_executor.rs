@@ -11595,7 +11595,7 @@ async fn execute_review_video_with_state_claude(
         original_request, expected_hint
     );
 
-    let llm_review = crate::render_review::review_render(
+    let mut llm_review = crate::render_review::review_render(
         app_state,
         &video_path,
         &qa_prompt,
@@ -11630,6 +11630,23 @@ async fn execute_review_video_with_state_claude(
     } else {
         "Content analysis unavailable (no NIM or Gemini client)".to_string()
     };
+
+    // Deterministic craft QA is authoritative. An unavailable LLM reviewer
+    // (score 0 / pass true) must never ship a video with a static or empty hold.
+    let craft_failed = (review.contains("Dead-frame check") && review.contains("❌ FAIL"))
+        || review.contains("Craft QA failure");
+    if craft_failed && llm_review.pass {
+        llm_review.pass = false;
+        llm_review.score = llm_review.score.min(3).max(1);
+        if llm_review.retry_hint.is_none() {
+            llm_review.retry_hint = Some(
+                "Craft QA failed: re-render with continuous motion in every scene; \
+                 remove any fully-static/empty hold longer than 2.5s and keep the \
+                 end card at or under 2s."
+                    .to_string(),
+            );
+        }
+    }
 
     review.push_str(&format!("**LLM Review (4-model chain):**\n"));
     review.push_str(&format!("  • Score: {}/10\n", llm_review.score));
@@ -11793,7 +11810,7 @@ async fn execute_review_video_with_state_gemini(
         original_request, expected_hint
     );
 
-    let llm_review = crate::render_review::review_render(
+    let mut llm_review = crate::render_review::review_render(
         app_state,
         &video_path,
         &qa_prompt,
@@ -11828,6 +11845,23 @@ async fn execute_review_video_with_state_gemini(
     } else {
         "Content analysis unavailable (no NIM or Gemini client)".to_string()
     };
+
+    // Deterministic craft QA is authoritative. An unavailable LLM reviewer
+    // (score 0 / pass true) must never ship a video with a static or empty hold.
+    let craft_failed = (review.contains("Dead-frame check") && review.contains("❌ FAIL"))
+        || review.contains("Craft QA failure");
+    if craft_failed && llm_review.pass {
+        llm_review.pass = false;
+        llm_review.score = llm_review.score.min(3).max(1);
+        if llm_review.retry_hint.is_none() {
+            llm_review.retry_hint = Some(
+                "Craft QA failed: re-render with continuous motion in every scene; \
+                 remove any fully-static/empty hold longer than 2.5s and keep the \
+                 end card at or under 2s."
+                    .to_string(),
+            );
+        }
+    }
 
     review.push_str(&format!("**LLM Review (4-model chain):**\n"));
     review.push_str(&format!("  • Score: {}/10\n", llm_review.score));
@@ -12191,11 +12225,18 @@ async fn synthesize_narration_line(
             }
             Ok(bytes) => {
                 last_error = format!("Kokoro returned only {} bytes", bytes.len());
-                tracing::warn!("Kokoro produced only {} bytes after {}ms", bytes.len(), started.elapsed().as_millis());
+                tracing::warn!(
+                    "Kokoro produced only {} bytes after {}ms",
+                    bytes.len(),
+                    started.elapsed().as_millis()
+                );
             }
             Err(e) => {
                 last_error = format!("Kokoro: {e}");
-                tracing::warn!("Kokoro failed after {}ms: {e}", started.elapsed().as_millis());
+                tracing::warn!(
+                    "Kokoro failed after {}ms: {e}",
+                    started.elapsed().as_millis()
+                );
             }
         }
     }

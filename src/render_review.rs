@@ -196,7 +196,8 @@ async fn validate_video_artifact(output_url: &str) -> Option<String> {
             if !stderr.contains("No such file") && !stderr.is_empty() {
                 return Some(format!(
                     "ARTIFACT_INVALID: ffprobe failed on '{}' — {} (file may be corrupt/truncated)",
-                    output_url, stderr.trim()
+                    output_url,
+                    stderr.trim()
                 ));
             }
         }
@@ -855,9 +856,18 @@ async fn nim_frames_review(
     output_url: &str,
     prompt: &str,
 ) -> Result<ReviewResult, Box<dyn std::error::Error + Send + Sync>> {
-    let (video_path, _bytes) = download_to_temp(output_url)
-        .await?
-        .ok_or("could not download artifact for frame review")?;
+    // review_video is often handed a local path (outputs/... or /tmp/vs_dl/...).
+    // download_to_temp only handles http(s) and returns None for those, which
+    // used to abort the NIM frame review before the VLM ever saw a frame.
+    let local = Path::new(output_url).is_file();
+    let (video_path, should_delete) = if local {
+        (PathBuf::from(output_url), false)
+    } else {
+        match download_to_temp(output_url).await? {
+            Some((p, _)) => (p, true),
+            None => return Err("could not download artifact for frame review".into()),
+        }
+    };
 
     let temp_dir = std::env::temp_dir().join(format!("frames_{}", uuid::Uuid::new_v4()));
     let _ = std::fs::create_dir_all(&temp_dir);
@@ -961,7 +971,9 @@ async fn nim_frames_review(
     .await;
 
     let _ = std::fs::remove_dir_all(&temp_dir);
-    let _ = std::fs::remove_file(&video_path);
+    if should_delete {
+        let _ = std::fs::remove_file(&video_path);
+    }
     result
 }
 
