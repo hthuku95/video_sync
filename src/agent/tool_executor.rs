@@ -5711,8 +5711,15 @@ async fn execute_generate_video_script_claude(args: &Value) -> String {
     let prompt = build_video_script_prompt(topic, style, duration, tone);
     match crate::llm_utils::generate_video_script_best_effort(&prompt).await {
         Ok(script) => {
+            let trimmed = script.trim();
+            if trimmed.chars().count() < 80 {
+                return format!(
+                    "❌ generate_video_script failed: provider returned an empty/truncated script ({} chars). Retry with a scene-by-scene script of at least 80 characters.",
+                    trimmed.chars().count()
+                );
+            }
             tracing::info!("✅ Video script generated via provider chain (Claude path)");
-            return format_video_script_result(topic, duration, style, tone, &script);
+            return format_video_script_result(topic, duration, style, tone, trimmed);
         }
         Err(e) => {
             tracing::warn!(
@@ -5747,7 +5754,17 @@ async fn execute_generate_video_script_claude(args: &Value) -> String {
         )
         .await
     {
-        Ok(script) => format_video_script_result(topic, duration, style, tone, &script),
+        Ok(script) => {
+            let trimmed = script.trim();
+            if trimmed.chars().count() < 80 {
+                format!(
+                    "❌ generate_video_script failed: provider returned an empty/truncated script ({} chars). Retry with a scene-by-scene script of at least 80 characters.",
+                    trimmed.chars().count()
+                )
+            } else {
+                format_video_script_result(topic, duration, style, tone, trimmed)
+            }
+        }
         Err(e) => format!("❌ Failed to generate video script: {}", e),
     }
 }
@@ -6975,8 +6992,15 @@ async fn execute_generate_video_script_gemini(args: &HashMap<String, Value>) -> 
     let prompt = build_video_script_prompt(topic, style, duration, tone);
     match crate::llm_utils::generate_video_script_best_effort(&prompt).await {
         Ok(script) => {
+            let trimmed = script.trim();
+            if trimmed.chars().count() < 80 {
+                return format!(
+                    "❌ generate_video_script failed: provider returned an empty/truncated script ({} chars). Retry with a scene-by-scene script of at least 80 characters.",
+                    trimmed.chars().count()
+                );
+            }
             tracing::info!("✅ Video script generated via provider chain (Gemini path)");
-            return format_video_script_result(topic, duration, style, tone, &script);
+            return format_video_script_result(topic, duration, style, tone, trimmed);
         }
         Err(e) => {
             tracing::warn!(
@@ -7011,7 +7035,17 @@ async fn execute_generate_video_script_gemini(args: &HashMap<String, Value>) -> 
         )
         .await
     {
-        Ok(script) => format_video_script_result(topic, duration, style, tone, &script),
+        Ok(script) => {
+            let trimmed = script.trim();
+            if trimmed.chars().count() < 80 {
+                format!(
+                    "❌ generate_video_script failed: provider returned an empty/truncated script ({} chars). Retry with a scene-by-scene script of at least 80 characters.",
+                    trimmed.chars().count()
+                )
+            } else {
+                format_video_script_result(topic, duration, style, tone, trimmed)
+            }
+        }
         Err(e) => format!("❌ Failed to generate video script: {}", e),
     }
 }

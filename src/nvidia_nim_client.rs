@@ -240,6 +240,11 @@ pub const NIM_MODELS: &[NimModelInfo] = &[
         capabilities: NimCapabilities::text_tools(),
     },
     NimModelInfo {
+        id: "minimaxai/minimax-m3.1-flash",
+        name: "MiniMax M3.1 Flash",
+        capabilities: NimCapabilities::text_tools(),
+    },
+    NimModelInfo {
         id: "openai/gpt-oss-20b",
         name: "GPT-OSS 20B",
         capabilities: NimCapabilities::text_tools(),
