@@ -3450,6 +3450,21 @@ where
                         "tool_call_id": tc.id,
                         "content": truncate_tool_result_for_context(&tc.name, &result),
                     }));
+
+                    // A failed review used to leave the model re-calling
+                    // hyperframes_render with the identical composition, which
+                    // returned the cached video and failed the same craft gate
+                    // forever. Force an edit instead of a cached retry.
+                    if tc.name == "review_video"
+                        && (result.contains("Craft QA failure")
+                            || result.contains("Review Result: ⚠️ FAIL"))
+                    {
+                        send_progress("🔁 Review failed — editing the flagged scene(s)");
+                        messages.push(serde_json::json!({
+                            "role": "user",
+                            "content": "REVIEW FAILED. Do not call hyperframes_render with the same composition — it will return the cached video. Open the flagged scene(s), fill empty regions with real content, add continuous motion, cut the end card to <=2s, then render the CHANGED composition, add audio, and review again."
+                        }));
+                    }
                 }
 
                 // Turn boundary reached — persist for durable resume.
@@ -3699,6 +3714,21 @@ where
                         "tool_call_id": tc.id,
                         "content": truncate_tool_result_for_context(&tc.name, &result),
                     }));
+
+                    // A failed review used to leave the model re-calling
+                    // hyperframes_render with the identical composition, which
+                    // returned the cached video and failed the same craft gate
+                    // forever. Force an edit instead of a cached retry.
+                    if tc.name == "review_video"
+                        && (result.contains("Craft QA failure")
+                            || result.contains("Review Result: ⚠️ FAIL"))
+                    {
+                        send_progress("🔁 Review failed — editing the flagged scene(s)");
+                        messages.push(serde_json::json!({
+                            "role": "user",
+                            "content": "REVIEW FAILED. Do not call hyperframes_render with the same composition — it will return the cached video. Open the flagged scene(s), fill empty regions with real content, add continuous motion, cut the end card to <=2s, then render the CHANGED composition, add audio, and review again."
+                        }));
+                    }
                 }
 
                 // Turn boundary reached — persist for durable resume (parity
@@ -3946,6 +3976,21 @@ where
                         "tool_call_id": tc.id,
                         "content": truncate_tool_result_for_context(&tc.name, &result),
                     }));
+
+                    // A failed review used to leave the model re-calling
+                    // hyperframes_render with the identical composition, which
+                    // returned the cached video and failed the same craft gate
+                    // forever. Force an edit instead of a cached retry.
+                    if tc.name == "review_video"
+                        && (result.contains("Craft QA failure")
+                            || result.contains("Review Result: ⚠️ FAIL"))
+                    {
+                        send_progress("🔁 Review failed — editing the flagged scene(s)");
+                        messages.push(serde_json::json!({
+                            "role": "user",
+                            "content": "REVIEW FAILED. Do not call hyperframes_render with the same composition — it will return the cached video. Open the flagged scene(s), fill empty regions with real content, add continuous motion, cut the end card to <=2s, then render the CHANGED composition, add audio, and review again."
+                        }));
+                    }
                 }
 
                 // Turn boundary reached — persist for durable resume (parity

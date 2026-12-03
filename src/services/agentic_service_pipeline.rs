@@ -2305,7 +2305,10 @@ async fn generate_execution_plan(
          VFX shaders (glitch, film grain, chromatic aberration, bloom, halftone, CRT...),\n\
          Slug GPU vector typography, d3 animated charts, 3D scene graph (glTF + PBR),\n\
          GSAP timelines, Lottie playback, audio-reactive motion, transitions, masks, CSS\n\
-         perspective/parallax. The planner only ever runs for services whose model-access\n\
+         perspective/parallax. CPU RENDER CONSTRAINT: this deployment's headless\n\
+         Chrome has no usable GPU and WebGL/three.js/glTF/3D scene graphs render\n\
+         black — plan CSS perspective/SVG/d3 depth instead, never WebGL or glTF.\n\
+         The planner only ever runs for services whose model-access\n\
          flag is ON, so every planned service already has the full feature menu — flipping\n\
          a service flag ON (POST /api/admin/service-flags) needs zero re-engineering.\n\
          Pick whichever combination best serves the brief (>=3 distinct features per video).\n\
