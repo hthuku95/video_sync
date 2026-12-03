@@ -245,6 +245,11 @@ pub const NIM_MODELS: &[NimModelInfo] = &[
         capabilities: NimCapabilities::text_tools(),
     },
     NimModelInfo {
+        id: "z-ai/glm-5.3-flash",
+        name: "GLM-5.3 Flash (native multimodal)",
+        capabilities: NimCapabilities::text_vision(),
+    },
+    NimModelInfo {
         id: "openai/gpt-oss-20b",
         name: "GPT-OSS 20B",
         capabilities: NimCapabilities::text_tools(),
@@ -841,7 +846,7 @@ impl NvidiaNimClient {
     {
         let openai_tools = Self::to_openai_tools(tools);
 
-        let body = serde_json::json!({
+        let mut body = serde_json::json!({
             "model": self.model,
             "messages": messages,
             "tools": openai_tools,
@@ -851,6 +856,15 @@ impl NvidiaNimClient {
             "max_tokens": 8192,
             "temperature": 0.5,
         });
+        // GLM-5.3-Flash defaults to reasoning_effort=max, which makes even a
+        // simple tool call take 50-180s. Keep it explicit and fast by default.
+        if self.model.to_ascii_lowercase().contains("glm") {
+            let effort = std::env::var("NVIDIA_NIM_REASONING_EFFORT")
+                .ok()
+                .filter(|v| !v.trim().is_empty())
+                .unwrap_or_else(|| "low".to_string());
+            body["reasoning_effort"] = serde_json::json!(effort);
+        }
 
         let max_attempts = 3u32;
         let mut last_err: Box<dyn std::error::Error + Send + Sync> =
