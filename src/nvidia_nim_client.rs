@@ -457,6 +457,21 @@ impl NvidiaNimClient {
 
     // ─── Plain text generation ───────────────────────────────────────────
 
+    /// GLM-5.3-Flash defaults to reasoning_effort=max, which makes a simple
+    /// tool call take 50-180s and a planner call blow past its 120s budget.
+    /// Pin every GLM request path to low unless explicitly overridden.
+    fn glm_reasoning_effort(&self) -> Option<String> {
+        if !self.model.to_ascii_lowercase().contains("glm") {
+            return None;
+        }
+        Some(
+            std::env::var("NVIDIA_NIM_REASONING_EFFORT")
+                .ok()
+                .filter(|v| !v.trim().is_empty())
+                .unwrap_or_else(|| "low".to_string()),
+        )
+    }
+
     pub async fn generate_text(
         &self,
         prompt: &str,
@@ -469,12 +484,15 @@ impl NvidiaNimClient {
         prompt: &str,
         max_tokens: u32,
     ) -> Result<String, Box<dyn std::error::Error + Send + Sync>> {
-        let body = serde_json::json!({
+        let mut body = serde_json::json!({
             "model": self.model,
             "messages": [{"role": "user", "content": prompt}],
             "max_tokens": max_tokens,
             "temperature": 0.1,
         });
+        if let Some(effort) = self.glm_reasoning_effort() {
+            body["reasoning_effort"] = serde_json::json!(effort);
+        }
 
         let max_attempts = 3u32;
         let mut last_err: Box<dyn std::error::Error + Send + Sync> =
@@ -864,11 +882,7 @@ impl NvidiaNimClient {
         });
         // GLM-5.3-Flash defaults to reasoning_effort=max, which makes even a
         // simple tool call take 50-180s. Keep it explicit and fast by default.
-        if self.model.to_ascii_lowercase().contains("glm") {
-            let effort = std::env::var("NVIDIA_NIM_REASONING_EFFORT")
-                .ok()
-                .filter(|v| !v.trim().is_empty())
-                .unwrap_or_else(|| "low".to_string());
+        if let Some(effort) = self.glm_reasoning_effort() {
             body["reasoning_effort"] = serde_json::json!(effort);
         }
 
