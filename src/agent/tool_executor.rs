@@ -398,22 +398,6 @@ fn hf_resolution_dims(resolution: Option<&str>) -> (&'static str, &'static str) 
     }
 }
 
-/// Readability is framework plumbing. Models routinely put `class="clip"` on
-/// headline/body elements; `.clip` is `position:absolute;inset:0`, so the text
-/// becomes a full-frame layer, stacks on the headline and clips at the edges.
-/// Put timed text back in normal flow, centre it, wrap it, and place it on a
-/// palette-aware glass card so it stays readable over a real product capture.
-const HF_READABILITY_CSS: &str = r#"<style id="hf-readability">
-.scene-bg{opacity:1!important;background-size:cover!important;background-position:center!important}
-.content-layer{left:6vw!important;right:auto!important;top:50%!important;transform:translateY(-50%)!important;width:min(44vw,700px)!important;max-width:700px!important;height:auto!important;display:block!important;padding:0!important;text-align:left!important;box-sizing:border-box!important;z-index:10!important}
-.content-layer .glass-card{text-align:left!important}
-.content-layer h1{font-size:clamp(30px,3.9vw,52px)!important;line-height:1.12!important}
-.content-layer p{font-size:clamp(16px,1.8vw,22px)!important;line-height:1.45!important}
-.scene-title.clip,.scene-body.clip,.code-block.clip,.badge.clip,.cta-btn.clip,.metric.clip{position:static!important;inset:auto!important;width:auto!important;height:auto!important;max-width:100%!important;margin:0 0 .65rem!important;white-space:normal!important;overflow-wrap:break-word!important;text-align:left!important;line-height:1.18!important}
-.scene-title.clip{font-size:clamp(30px,3.4vw,54px)!important;color:var(--fg,#1a1815)!important;background:color-mix(in srgb,var(--bg,#fbfaf7) 88%,transparent)!important;padding:.32em .55em!important;border-radius:14px!important;backdrop-filter:blur(7px)!important;box-shadow:0 16px 44px rgba(0,0,0,.12)!important}
-.scene-body.clip{font-size:clamp(18px,1.9vw,28px)!important;color:var(--fg,#1a1815)!important;background:color-mix(in srgb,var(--bg,#fbfaf7) 86%,transparent)!important;padding:.45em .75em!important;border-radius:12px!important;backdrop-filter:blur(7px)!important;box-shadow:0 12px 30px rgba(0,0,0,.10)!important}
-</style>"#;
-
 /// Normalize the standalone composition root and its timed children.
 ///
 /// Models regularly put `data-composition-id` on the first scene instead of the
@@ -611,17 +595,6 @@ fn hf_normalize_composition_root(html: &str, resolution: Option<&str>) -> String
     for (s, e, rep) in replacements {
         if s <= e && e <= out.len() && out.is_char_boundary(s) && out.is_char_boundary(e) {
             out.replace_range(s..e, &rep);
-        }
-    }
-    if !out.contains("id=\"hf-readability\"") {
-        if let Some(pos) = out.to_ascii_lowercase().rfind("</head>") {
-            out.insert_str(pos, HF_READABILITY_CSS);
-        } else if let Some(open) = out.to_ascii_lowercase().find("<body") {
-            if let Some(end) = out[open..].find('>') {
-                out.insert_str(open + end + 1, HF_READABILITY_CSS);
-            }
-        } else {
-            out.insert_str(0, HF_READABILITY_CSS);
         }
     }
     // The runtime owns playback; a registered timeline must stay paused.
