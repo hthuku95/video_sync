@@ -11558,6 +11558,54 @@ async fn narration_timeline_hint(ctx: &ToolExecutionContext) -> Option<String> {
     Some(hint)
 }
 
+/// Record that the latest rendered composition failed QA. The render cache
+/// checks this marker and refuses to return the same MP4 again, forcing the
+/// agent to change the composition instead of looping on a cached render.
+async fn mark_render_qa_failed(
+    ctx: &ToolExecutionContext,
+    score: i32,
+    feedback: &str,
+    hint: Option<&str>,
+) {
+    let Some(wid) = ctx.workflow_id else {
+        return;
+    };
+    let stage: Option<String> = sqlx::query_scalar::<_, String>(
+        "SELECT stage FROM workflow_artifacts \
+         WHERE workflow_id = $1 AND stage LIKE 'render:%' \
+         ORDER BY created_at DESC LIMIT 1",
+    )
+    .bind(wid)
+    .fetch_optional(&ctx.app_state.db_pool)
+    .await
+    .ok()
+    .flatten();
+    let Some(stage) = stage else {
+        return;
+    };
+    let Some(hash) = stage.strip_prefix("render:") else {
+        return;
+    };
+    let reason: String = format!(
+        "QA failed (score {score}/10): {feedback} {}",
+        hint.unwrap_or("")
+    )
+    .chars()
+    .take(1200)
+    .collect();
+    let _ = crate::services::workflow_artifact::WorkflowArtifact::save(
+        &ctx.app_state.db_pool,
+        wid,
+        &format!("qa_fail:{hash}"),
+        "qa_fail",
+        Some(reason.as_str()),
+        None,
+        Some("local"),
+        &serde_json::json!({"score": score, "pass": false}),
+    )
+    .await;
+}
+
 async fn execute_review_video_with_state_claude(
     args: &Value,
     ctx: &ToolExecutionContext,
@@ -11756,6 +11804,15 @@ async fn execute_review_video_with_state_claude(
     }
 
     let overall_pass = llm_review.pass && !sync_craft_fail;
+    if !overall_pass {
+        mark_render_qa_failed(
+            ctx,
+            llm_review.score,
+            &llm_review.feedback,
+            llm_review.retry_hint.as_deref(),
+        )
+        .await;
+    }
     review.push_str(&format!(
         "\n**Review Result:** {}\n",
         if overall_pass {
@@ -11974,6 +12031,15 @@ async fn execute_review_video_with_state_gemini(
     }
 
     let overall_pass = llm_review.pass && !sync_craft_fail;
+    if !overall_pass {
+        mark_render_qa_failed(
+            ctx,
+            llm_review.score,
+            &llm_review.feedback,
+            llm_review.retry_hint.as_deref(),
+        )
+        .await;
+    }
     review.push_str(&format!(
         "\n**Review Result:** {}\n",
         if overall_pass {
@@ -24900,6 +24966,22 @@ async fn execute_hyperframes_render_with_state_claude(
     // retry still reuses the cached render, a different composition renders.
     let html_hash = short_hash(&format!("{}|{}", html, resolution.unwrap_or("")));
     let render_stage = format!("render:{html_hash}");
+    if let Some(wid) = ctx.workflow_id {
+        let qa_stage = format!("qa_fail:{html_hash}");
+        if let Some((Some(reason), _, _)) =
+            crate::services::workflow_artifact::WorkflowArtifact::load(
+                &ctx.app_state.db_pool,
+                wid,
+                &qa_stage,
+            )
+            .await
+        {
+            return format!(
+                "❌ This composition already failed QA: {}. Do NOT re-send the same HTML; edit the flagged scene(s) and render a CHANGED composition.",
+                reason.chars().take(400).collect::<String>()
+            );
+        }
+    }
     let composition_stage = format!("composition:{html_hash}");
 
     if !force_regen {
@@ -25099,6 +25181,22 @@ async fn execute_hyperframes_render_with_state_gemini(
     // HTML composition, not one per workflow.
     let html_hash = short_hash(&format!("{}|{}", html, resolution.unwrap_or("")));
     let render_stage = format!("render:{html_hash}");
+    if let Some(wid) = ctx.workflow_id {
+        let qa_stage = format!("qa_fail:{html_hash}");
+        if let Some((Some(reason), _, _)) =
+            crate::services::workflow_artifact::WorkflowArtifact::load(
+                &ctx.app_state.db_pool,
+                wid,
+                &qa_stage,
+            )
+            .await
+        {
+            return format!(
+                "❌ This composition already failed QA: {}. Do NOT re-send the same HTML; edit the flagged scene(s) and render a CHANGED composition.",
+                reason.chars().take(400).collect::<String>()
+            );
+        }
+    }
     let composition_stage = format!("composition:{html_hash}");
     if !force_regen {
         if let Some(wid) = ctx.workflow_id {
