@@ -11541,6 +11541,7 @@ async fn narration_timeline_hint(ctx: &ToolExecutionContext) -> Option<String> {
         "\n\nNARRATION TIMELINE (current TTS): verify the frames against these \
          exact line timestamps and flag any visual/narration mismatch.\n",
     );
+    let mut has_text = false;
     for scene in scenes.iter().take(24) {
         let start = scene.get("start").and_then(|v| v.as_f64()).unwrap_or(0.0);
         let duration = scene
@@ -11548,12 +11549,18 @@ async fn narration_timeline_hint(ctx: &ToolExecutionContext) -> Option<String> {
             .and_then(|v| v.as_f64())
             .unwrap_or(0.0);
         let text = scene.get("text").and_then(|v| v.as_str()).unwrap_or("");
+        if !text.trim().is_empty() {
+            has_text = true;
+        }
         hint.push_str(&format!(
             "- {:.1}s–{:.1}s: \"{}\"\n",
             start,
             start + duration,
             text.chars().take(160).collect::<String>()
         ));
+    }
+    if !has_text {
+        return None;
     }
     Some(hint)
 }
@@ -11694,32 +11701,10 @@ async fn execute_review_video_with_state_claude(
     )
     .await;
 
-    let full_video_analysis = if let Some(nim) = app_state.nvidia_nim_vision_client.as_ref() {
-        // NIM-first (de-gemini-fication, Nov 18 2026): frame-sample the video
-        // into the NIM vision model — no Gemini dependency.
-        match crate::render_review::nim_video_analysis_text(
-            nim,
-            &video_path,
-            "Summarize what this video shows.",
-        )
-        .await
-        {
-            Ok(desc) => desc.chars().take(500).collect::<String>(),
-            Err(e) => format!("Content analysis unavailable: {}", e),
-        }
-    } else if let Some(gemini) = app_state
-        .video_gemini_client
-        .as_ref()
-        .or(app_state.gemini_client.as_ref())
-    {
-        // Legacy fallback: Gemini full video analysis
-        match gemini.analyze_video_content(&video_path, None).await {
-            Ok(desc) => desc.chars().take(500).collect::<String>(),
-            Err(e) => format!("Content analysis unavailable: {}", e),
-        }
-    } else {
-        "Content analysis unavailable (no NIM or Gemini client)".to_string()
-    };
+    let full_video_analysis = format!(
+        "Dense frame review: {}",
+        llm_review.feedback.chars().take(800).collect::<String>()
+    );
 
     // Deterministic craft QA is authoritative. An unavailable LLM reviewer
     // (score 0 / pass true) must never ship a video with a static or empty hold.
@@ -11922,32 +11907,10 @@ async fn execute_review_video_with_state_gemini(
     )
     .await;
 
-    let full_video_analysis = if let Some(nim) = app_state.nvidia_nim_vision_client.as_ref() {
-        // NIM-first (de-gemini-fication, Nov 18 2026): frame-sample the video
-        // into the NIM vision model — no Gemini dependency.
-        match crate::render_review::nim_video_analysis_text(
-            nim,
-            &video_path,
-            "Summarize what this video shows.",
-        )
-        .await
-        {
-            Ok(desc) => desc.chars().take(500).collect::<String>(),
-            Err(e) => format!("Content analysis unavailable: {}", e),
-        }
-    } else if let Some(gemini) = app_state
-        .video_gemini_client
-        .as_ref()
-        .or(app_state.gemini_client.as_ref())
-    {
-        // Legacy fallback: Gemini full video analysis
-        match gemini.analyze_video_content(&video_path, None).await {
-            Ok(desc) => desc.chars().take(500).collect::<String>(),
-            Err(e) => format!("Content analysis unavailable: {}", e),
-        }
-    } else {
-        "Content analysis unavailable (no NIM or Gemini client)".to_string()
-    };
+    let full_video_analysis = format!(
+        "Dense frame review: {}",
+        llm_review.feedback.chars().take(800).collect::<String>()
+    );
 
     // Deterministic craft QA is authoritative. An unavailable LLM reviewer
     // (score 0 / pass true) must never ship a video with a static or empty hold.

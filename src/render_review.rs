@@ -1674,7 +1674,7 @@ pub async fn nim_video_analysis_text(
         .map(|p| p.clone())
         .unwrap_or_else(|| std::path::PathBuf::from(source));
 
-    let result = sample_frames_and_analyze_dense(nim, &local_path, prompt).await;
+    let result = sample_frames_and_analyze(nim, &local_path, prompt).await;
     if let Some(tmp) = downloaded {
         let _ = std::fs::remove_file(&tmp);
     }
@@ -1852,7 +1852,7 @@ fn review_frame_batch() -> usize {
         .ok()
         .and_then(|v| v.trim().parse::<usize>().ok())
         .filter(|v| *v >= 4 && *v <= 20)
-        .unwrap_or(10)
+        .unwrap_or(8)
 }
 
 async fn extract_dense_frames(
@@ -1997,7 +1997,25 @@ async fn review_dense_frames(
             dense.width,
             dense.height
         );
-        let text = nim.analyze_images_bytes(&images, &batch_prompt).await?;
+        let mut text = None;
+        let mut last_err = None;
+        for attempt in 0..3u64 {
+            match nim.analyze_images_bytes(&images, &batch_prompt).await {
+                Ok(t) => {
+                    text = Some(t);
+                    break;
+                }
+                Err(e) => {
+                    last_err = Some(e);
+                    if attempt < 2 {
+                        tokio::time::sleep(std::time::Duration::from_secs(5 * (attempt + 1))).await;
+                    }
+                }
+            }
+        }
+        let text = text.ok_or_else(|| {
+            last_err.unwrap_or_else(|| "dense review batch produced no response".into())
+        })?;
         reviews.push(parse_review_response(&text));
     }
     if reviews.is_empty() {
@@ -2038,7 +2056,7 @@ async fn nim_frames_review_dense(
             None => return Err("could not download artifact for frame review".into()),
         }
     };
-    let dense = extract_dense_frames(&video_path, review_frame_fps(), 800).await?;
+    let dense = extract_dense_frames(&video_path, review_frame_fps(), 640).await?;
     let result = review_dense_frames(nim, &dense, prompt).await;
     if should_delete {
         let _ = std::fs::remove_file(&video_path);
@@ -2046,6 +2064,7 @@ async fn nim_frames_review_dense(
     result
 }
 
+#[allow(dead_code)]
 async fn sample_frames_and_analyze_dense(
     nim: &NvidiaNimClient,
     video_path: &Path,
