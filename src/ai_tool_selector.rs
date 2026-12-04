@@ -31,8 +31,12 @@ fn all_video_tools_with_essentials() -> Vec<FunctionDeclaration> {
     let all_tools = crate::tool_registry::ToolRegistry::gemini_tools_for_profile(
         crate::tool_registry::AgentExecutionProfile::FullProduction,
     );
+    let mut all_tools = all_tools;
+    // Even the full belt advertises the discovery meta-tool so the agent knows
+    // the catalog is complete and can search by capability instead of guessing.
+    all_tools.push(search_tools_declaration());
     tracing::info!(
-        "🔓 Full toolbelt mode enabled: exposing {} video tools",
+        "🔓 Full toolbelt mode enabled: exposing {} video tools (+search_tools)",
         all_tools.len()
     );
     all_tools
@@ -247,9 +251,59 @@ pub fn tool_discovery_enabled() -> bool {
 /// Mandatory tool names per service scope, mirroring each service prompt's
 /// mandatory tool sequence in agentic_service_pipeline.rs. Control tools
 /// (set_chat_title / submit_final_answer) and search_tools are added separately.
+/// Shared narrative-production core. Every narrative service starts with the
+/// full chain (research → script → narration → HyperFrames → audio → music/SFX
+/// → review → export). Service-specific tools are appended on top. This keeps
+/// one service from silently missing a capability the others have.
+fn narrative_core() -> Vec<&'static str> {
+    vec![
+        "browserbase_crawl_website",
+        "vectorize_crawled_content",
+        "search_crawled_content",
+        "generate_image",
+        "view_image",
+        "generate_video_script",
+        "generate_narration",
+        "hyperframes_render",
+        "polyfork_search_assets",
+        "merge_videos",
+        "add_voiceover_to_video",
+        "generate_text_to_speech",
+        "add_audio",
+        "transcribe_audio_url",
+        "trim_video",
+        "split_video",
+        "pad_video_time",
+        "crop_video",
+        "resize_video",
+        "add_subtitles",
+        "add_text_overlay",
+        "add_overlay",
+        "add_transition",
+        "apply_xfade_transition",
+        "adjust_color",
+        "adjust_curves",
+        "adjust_levels",
+        "apply_lut",
+        "adjust_speed",
+        "stabilize_video",
+        "denoise_video",
+        "add_film_grain",
+        "add_vignette",
+        "adjust_volume",
+        "generate_music",
+        "generate_sound_effect",
+        "add_background_music",
+        "review_video",
+        "export_video",
+    ]
+}
+
 fn service_tool_names(scope: &str) -> Option<Vec<&'static str>> {
     let normalized = scope.trim().to_ascii_lowercase();
     let mut names: Vec<&'static str> = match normalized.as_str() {
+        // Clipping has special acquisition/compilation needs, but still gets
+        // the full post-production + music/SFX chain.
         "clipping" | "kick_auto_clipper" => vec![
             "generate_clip_compilation",
             "download_asset",
@@ -258,133 +312,53 @@ fn service_tool_names(scope: &str) -> Option<Vec<&'static str>> {
             "split_video",
             "add_subtitles",
             "merge_videos",
-            "review_video",
-            "export_video",
-        ],
-        // Mirrors `landing_page_prompt`: crawl the site → plan → render the main
-        // visual with HyperFrames (Manim for diagrams, Blender only for true 3D)
-        // → narrate → post-production → review.
-        "landing_page" => vec![
-            "browserbase_crawl_website",
-            "vectorize_crawled_content",
-            "search_crawled_content",
-            "generate_video_script",
-            "generate_narration",
-            "hyperframes_render",
-            "polyfork_search_assets",
-            "merge_videos",
-            "add_voiceover_to_video",
-            "generate_text_to_speech",
-            "add_audio",
-            "transcribe_audio_url",
-            "trim_video",
-            "split_video",
-            "crop_video",
-            "resize_video",
-            "add_subtitles",
-            "add_text_overlay",
-            "add_overlay",
-            "add_transition",
-            "apply_xfade_transition",
-            "adjust_color",
-            "adjust_curves",
-            "adjust_levels",
-            "apply_lut",
-            "adjust_speed",
-            "stabilize_video",
-            "denoise_video",
-            "add_film_grain",
-            "add_vignette",
             "adjust_volume",
             "generate_music",
             "generate_sound_effect",
+            "add_background_music",
             "add_audio",
             "review_video",
             "export_video",
         ],
-        // Mirrors `education_prompt`: plan → HyperFrames for ALL 2D motion,
-        // Manim for math/diagrams/charts, Blender only for true 3D, mixed
-        // scenes joined with merge_videos → narrate → post-production → review.
-        "education" => vec![
-            "browserbase_crawl_website",
-            "vectorize_crawled_content",
-            "search_crawled_content",
-            "generate_video_script",
-            "generate_narration",
-            "hyperframes_render",
-            "polyfork_search_assets",
-            "merge_videos",
-            "trim_video",
-            "pad_video_time",
-            "add_voiceover_to_video",
-            "generate_text_to_speech",
-            "add_audio",
-            "transcribe_audio_url",
-            "trim_video",
-            "split_video",
-            "crop_video",
-            "resize_video",
-            "add_subtitles",
+        "thumbnails" => vec![
+            "generate_image",
+            "view_image",
             "add_text_overlay",
-            "add_overlay",
-            "add_transition",
-            "apply_xfade_transition",
-            "adjust_color",
-            "adjust_curves",
-            "adjust_levels",
-            "apply_lut",
-            "adjust_speed",
-            "stabilize_video",
-            "denoise_video",
-            "add_film_grain",
-            "add_vignette",
-            "adjust_volume",
+            "hyperframes_render",
+            "review_video",
+            "export_video",
+        ],
+        "voice_audio" => vec![
+            "generate_text_to_speech",
             "generate_music",
             "generate_sound_effect",
-            "add_audio",
+            "adjust_volume",
+            "apply_audio_ffmpeg_filter",
             "review_video",
-            "export_video",
         ],
-        "manim_explainer"
+        // Every narrative service gets the same core so there is no capability
+        // gap when it is switched ON later.
+        "landing_page"
+        | "education"
+        | "product_mockup"
+        | "business_explainer"
+        | "manim_explainer"
         | "whiteboard_animation"
         | "kinetic_typography"
         | "animated_infographic"
         | "algorithm_viz"
         | "investor_pitch"
         | "year_in_review"
-        | "isometric_explainer" => vec![
-            "merge_videos",
-            "generate_text_to_speech",
-            "review_video",
-            "export_video",
-        ],
-        "product_mockup" => vec![
-            "generate_video_script",
-            "generate_narration",
-            "polyfork_search_assets",
-            "hyperframes_render",
-            "merge_videos",
-            "add_audio",
-            "view_image",
-            "review_video",
-            "export_video",
-        ],
-        "thumbnails" => vec!["generate_image", "view_image"],
-        "business_explainer" => vec![
-            "generate_video_script",
-            "generate_narration",
-            "polyfork_search_assets",
-            "hyperframes_render",
-            "merge_videos",
-            "add_audio",
-            "review_video",
-            "export_video",
-        ],
-        "voice_audio" => vec!["generate_text_to_speech", "generate_music"],
+        | "isometric_explainer" => narrative_core(),
+        // FullStack and unknown scopes intentionally keep the full belt below.
         _ => return None,
     };
-    // Skill tools are available in EVERY service scope — they are harness
-    // meta-tools, not service-specific capabilities.
+    // Manim/algorithm services can use the deterministic Manim tool in addition
+    // to HyperFrames; keep it available when the service is switched ON.
+    if matches!(normalized.as_str(), "manim_explainer" | "algorithm_viz") {
+        names.push("manim_execute_script");
+    }
+    // Harness meta-tools are available in EVERY service scope.
     names.extend([
         "list_skills",
         "load_skill",
@@ -564,5 +538,57 @@ pub fn service_scoped_tools(scope: &str) -> Vec<FunctionDeclaration> {
             );
             all_video_tools_with_essentials()
         }
+    }
+}
+
+#[cfg(test)]
+mod scope_matrix_tests {
+    use super::*;
+
+    #[test]
+    fn narrative_scopes_include_core_music_and_search() {
+        let narrative = [
+            "landing_page",
+            "education",
+            "product_mockup",
+            "business_explainer",
+            "manim_explainer",
+            "whiteboard_animation",
+            "kinetic_typography",
+            "animated_infographic",
+            "algorithm_viz",
+            "investor_pitch",
+            "year_in_review",
+            "isometric_explainer",
+        ];
+        for scope in narrative {
+            let names = service_tool_names(scope).expect(scope);
+            for required in [
+                "generate_video_script",
+                "generate_narration",
+                "hyperframes_render",
+                "add_audio",
+                "generate_music",
+                "generate_sound_effect",
+                "add_background_music",
+                "review_video",
+                "export_video",
+            ] {
+                assert!(
+                    names.contains(&required),
+                    "service scope '{scope}' is missing '{required}'"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn full_belt_and_scoped_belts_advertise_search() {
+        let full = all_video_tools_with_essentials();
+        assert!(full.iter().any(|t| t.name == "search_tools"));
+        let landing = service_scoped_tools("landing_page");
+        assert!(landing.iter().any(|t| t.name == "search_tools"));
+        let fullstack = service_scoped_tools("full_stack");
+        assert!(fullstack.iter().any(|t| t.name == "search_tools"));
     }
 }

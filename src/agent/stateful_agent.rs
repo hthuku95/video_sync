@@ -818,7 +818,10 @@ IMPORTANT: For fetching website content, use `browserbase_crawl_website(url)` â€
                 system_instruction
             )
         } else {
-            system_instruction.to_string()
+            format!(
+                "{}\n\n## Full Catalog & Tool Discovery\nYour `tools` array contains the full catalog plus `search_tools`. Tool discovery is ON. Prefer the most specific tool; if you are unsure which tool covers a capability, call `search_tools(query=\"keywords\")` instead of guessing a name. Never assume a capability is unavailable.",
+                system_instruction
+            )
         };
 
         // Build contents array with conversation history

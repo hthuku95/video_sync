@@ -2293,7 +2293,21 @@ async fn generate_execution_plan(
         ServiceType::IsometricExplainer => "generate_video_script, generate_narration (audio-first timing), hyperframes_render ONLY (FULL HyperFrames feature access; CPU-safe: no GPU tools), merge_videos, add_audio, review_video, submit_final_answer",
         ServiceType::FullStack | ServiceType::ProductMockup => "generate_video_script, generate_narration (audio-first timing), polyfork_search_assets (3D set pieces), hyperframes_render (FULL HyperFrames feature access, all technical diagrams), merge_videos, add_audio, review_video, submit_final_answer",
         ServiceType::Thumbnails => "hyperframes_render (static cover frames), submit_final_answer",
+        ServiceType::VoiceAudio => "generate_text_to_speech, generate_music, generate_sound_effect, adjust_volume, apply_audio_ffmpeg_filter, review_video, submit_final_answer",
         _ => "generate_video_script, generate_narration (audio-first timing), polyfork_search_assets (3D set pieces), hyperframes_render (FULL HyperFrames feature access, all math/diagrams), merge_videos, add_audio, review_video, submit_final_answer",
+    };
+    // Music/SFX are part of every narrative video. The agent must choose or
+    // generate a bed and place cues; narration-only is a failure.
+    let tool_hints = if matches!(service_type, ServiceType::Thumbnails) {
+        tool_hints.to_string()
+    } else if matches!(service_type, ServiceType::VoiceAudio) {
+        format!(
+            "{tool_hints}, generate_music (model-selected bed), generate_sound_effect (cues), adjust_volume, apply_audio_ffmpeg_filter (mix under voice)"
+        )
+    } else {
+        format!(
+            "{tool_hints}, generate_music (model-selected music bed; prompt or catalog fallback), generate_sound_effect (2-4 timed SFX at transitions), add_background_music (mix the bed under narration), add_audio (final mix)"
+        )
     };
 
     let prompt = format!(
