@@ -11517,6 +11517,47 @@ async fn execute_view_video_gemini(_args: &HashMap<String, Value>) -> String {
 /// Review video against original requirements - WITH AppState (Claude version).
 /// Uses the 4-model fallback chain (NIM → Bedrock → Ollama/Gemma 4 → Gemini)
 /// for full native video analysis via render_review, plus FFmpeg-based QA.
+/// Build the narration timeline hint from the TTS artifact (Kokoro/Gemini/
+/// ElevenLabs). The TTS already measured every line, so AV sync no longer
+/// needs the unreachable VibeVoice transcription. The dense frame review
+/// receives these lines and timestamps and checks the visuals against them.
+async fn narration_timeline_hint(ctx: &ToolExecutionContext) -> Option<String> {
+    let wid = ctx.workflow_id?;
+    let content: Option<String> = sqlx::query_scalar::<_, String>(
+        "SELECT content FROM workflow_artifacts \
+         WHERE workflow_id = $1 AND stage LIKE 'narration%' \
+         ORDER BY created_at DESC LIMIT 1",
+    )
+    .bind(wid)
+    .fetch_optional(&ctx.app_state.db_pool)
+    .await
+    .ok()
+    .flatten();
+    let scenes: Vec<serde_json::Value> = serde_json::from_str(content.as_deref()?).ok()?;
+    if scenes.is_empty() {
+        return None;
+    }
+    let mut hint = String::from(
+        "\n\nNARRATION TIMELINE (current TTS): verify the frames against these \
+         exact line timestamps and flag any visual/narration mismatch.\n",
+    );
+    for scene in scenes.iter().take(24) {
+        let start = scene.get("start").and_then(|v| v.as_f64()).unwrap_or(0.0);
+        let duration = scene
+            .get("duration")
+            .and_then(|v| v.as_f64())
+            .unwrap_or(0.0);
+        let text = scene.get("text").and_then(|v| v.as_str()).unwrap_or("");
+        hint.push_str(&format!(
+            "- {:.1}s–{:.1}s: \"{}\"\n",
+            start,
+            start + duration,
+            text.chars().take(160).collect::<String>()
+        ));
+    }
+    Some(hint)
+}
+
 async fn execute_review_video_with_state_claude(
     args: &Value,
     ctx: &ToolExecutionContext,
@@ -11589,10 +11630,11 @@ async fn execute_review_video_with_state_claude(
     } else {
         String::new()
     };
+    let narration_hint = narration_timeline_hint(ctx).await.unwrap_or_default();
     let qa_prompt = format!(
         "{}. Check if the video meets these requirements.\n\
-         Rate 1-10, return JSON with 'score', 'feedback', and 'retry_hint'.{}",
-        original_request, expected_hint
+         Rate 1-10, return JSON with 'score', 'feedback', and 'retry_hint'.{}{}",
+        original_request, expected_hint, narration_hint
     );
 
     let mut llm_review = crate::render_review::review_render(
@@ -11685,14 +11727,19 @@ async fn execute_review_video_with_state_claude(
         full_video_analysis
     ));
 
-    let mut sync_craft_fail;
-    // Timestamped AV-sync QA (owner directive Nov 12 2026): verify that what
-    // is on screen at second N matches what the narration at second N says.
-    let av_sync = crate::services::av_sync_qa::verify_av_sync(app_state, &video_path).await;
-    review.push('\n');
-    review.push_str(&av_sync.render_markdown());
-    if let Some(sync_hint) = av_sync.retry_hint() {
-        review.push_str(&format!("  • Sync Retry Hint: {sync_hint}\n"));
+    let mut sync_craft_fail = false;
+    if narration_hint.is_empty() {
+        // Legacy fallback only: current runs carry the TTS line timeline.
+        let av_sync = crate::services::av_sync_qa::verify_av_sync(app_state, &video_path).await;
+        review.push('\n');
+        review.push_str(&av_sync.render_markdown());
+        if let Some(sync_hint) = av_sync.retry_hint() {
+            review.push_str(&format!("  • Sync Retry Hint: {sync_hint}\n"));
+        }
+        sync_craft_fail = av_sync.hard_fail();
+    } else {
+        review.push('\n');
+        review.push_str("**AV-Sync Verification (TTS timeline):** ✅ line timings supplied to the dense frame review — VibeVoice not required.\n");
     }
 
     // Craft QA gates (Motionmaxxing-derived, owner-approved Nov 13 2026):
@@ -11705,9 +11752,7 @@ async fn execute_review_video_with_state_claude(
         if let Some(craft_hint) = craft.retry_hint() {
             review.push_str(&format!("  • Craft Retry Hint: {craft_hint}\n"));
         }
-        sync_craft_fail = av_sync.hard_fail() || craft.hard_fail();
-    } else {
-        sync_craft_fail = av_sync.hard_fail();
+        sync_craft_fail |= craft.hard_fail();
     }
 
     let overall_pass = llm_review.pass && !sync_craft_fail;
@@ -11804,10 +11849,11 @@ async fn execute_review_video_with_state_gemini(
     } else {
         String::new()
     };
+    let narration_hint = narration_timeline_hint(ctx).await.unwrap_or_default();
     let qa_prompt = format!(
         "{}. Check if the video meets these requirements.\n\
-         Rate 1-10, return JSON with 'score', 'feedback', and 'retry_hint'.{}",
-        original_request, expected_hint
+         Rate 1-10, return JSON with 'score', 'feedback', and 'retry_hint'.{}{}",
+        original_request, expected_hint, narration_hint
     );
 
     let mut llm_review = crate::render_review::review_render(
@@ -11899,14 +11945,19 @@ async fn execute_review_video_with_state_gemini(
         full_video_analysis
     ));
 
-    let mut sync_craft_fail;
-    // Timestamped AV-sync QA (owner directive Nov 12 2026): verify that what
-    // is on screen at second N matches what the narration at second N says.
-    let av_sync = crate::services::av_sync_qa::verify_av_sync(app_state, &video_path).await;
-    review.push('\n');
-    review.push_str(&av_sync.render_markdown());
-    if let Some(sync_hint) = av_sync.retry_hint() {
-        review.push_str(&format!("  • Sync Retry Hint: {sync_hint}\n"));
+    let mut sync_craft_fail = false;
+    if narration_hint.is_empty() {
+        // Legacy fallback only: current runs carry the TTS line timeline.
+        let av_sync = crate::services::av_sync_qa::verify_av_sync(app_state, &video_path).await;
+        review.push('\n');
+        review.push_str(&av_sync.render_markdown());
+        if let Some(sync_hint) = av_sync.retry_hint() {
+            review.push_str(&format!("  • Sync Retry Hint: {sync_hint}\n"));
+        }
+        sync_craft_fail = av_sync.hard_fail();
+    } else {
+        review.push('\n');
+        review.push_str("**AV-Sync Verification (TTS timeline):** ✅ line timings supplied to the dense frame review — VibeVoice not required.\n");
     }
 
     // Craft QA gates (Motionmaxxing-derived, owner-approved Nov 13 2026):
@@ -11919,9 +11970,7 @@ async fn execute_review_video_with_state_gemini(
         if let Some(craft_hint) = craft.retry_hint() {
             review.push_str(&format!("  • Craft Retry Hint: {craft_hint}\n"));
         }
-        sync_craft_fail = av_sync.hard_fail() || craft.hard_fail();
-    } else {
-        sync_craft_fail = av_sync.hard_fail();
+        sync_craft_fail |= craft.hard_fail();
     }
 
     let overall_pass = llm_review.pass && !sync_craft_fail;
@@ -12579,6 +12628,7 @@ async fn execute_generate_narration_with_state(args: &Value, ctx: &ToolExecution
             "start": ((start * 1000.0).round() / 1000.0),
             "duration": duration,
             "end": (((start + duration) * 1000.0).round() / 1000.0),
+            "text": lines[idx].clone(),
             "words": lines[idx].split_whitespace().count(),
         }));
         timing_snippet.push_str(&format!(

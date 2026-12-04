@@ -836,7 +836,7 @@ async fn run_review_via_nim_frames(
     output_url: &str,
     prompt: &str,
 ) -> ReviewResult {
-    match nim_frames_review(nim, output_url, prompt).await {
+    match nim_frames_review_dense(nim, output_url, prompt).await {
         Ok(r) => r,
         Err(e) => {
             tracing::warn!("NIM frame review failed for '{}': {}", output_url, e);
@@ -851,6 +851,7 @@ async fn run_review_via_nim_frames(
     }
 }
 
+#[allow(dead_code)]
 async fn nim_frames_review(
     nim: &NvidiaNimClient,
     output_url: &str,
@@ -1673,7 +1674,7 @@ pub async fn nim_video_analysis_text(
         .map(|p| p.clone())
         .unwrap_or_else(|| std::path::PathBuf::from(source));
 
-    let result = sample_frames_and_analyze(nim, &local_path, prompt).await;
+    let result = sample_frames_and_analyze_dense(nim, &local_path, prompt).await;
     if let Some(tmp) = downloaded {
         let _ = std::fs::remove_file(&tmp);
     }
@@ -1682,6 +1683,7 @@ pub async fn nim_video_analysis_text(
 
 /// Sample frames evenly across a local video and analyze them with the NIM
 /// vision model. Shared by QA review and the review_video tool.
+#[allow(dead_code)]
 async fn sample_frames_and_analyze(
     nim: &NvidiaNimClient,
     video_path: &std::path::Path,
@@ -1810,4 +1812,271 @@ async fn persist_review(
     .bind(review.retry_hint.as_deref())
     .execute(&state.db_pool)
     .await;
+}
+
+// ─── Dense, distinct-frame review ──────────────────────────────────────────
+// Owner decision Dec 4 2026: six evenly-spaced frames are not enough. Review
+// every distinct visual: a dense 1 fps pass (configurable) plus the
+// all-frame deterministic FFmpeg gates (freezedetect/blackdetect/luma).
+// Literal 30 fps is 1,560 frames per 52s video and 130+ GLM calls; the dense
+// pass + key visual changes is the practical all-distinct-frame coverage.
+// Frames are batched so each GLM request stays small and the verdicts are
+// aggregated conservatively (min score; any failing batch fails the review).
+
+struct DenseFrames {
+    frames: Vec<(f64, Vec<u8>)>,
+    duration: f64,
+    width: u32,
+    height: u32,
+    fps: f64,
+}
+
+fn review_frame_fps() -> f64 {
+    std::env::var("REVIEW_FRAME_FPS")
+        .ok()
+        .and_then(|v| v.trim().parse::<f64>().ok())
+        .filter(|v| *v >= 0.5 && *v <= 4.0)
+        .unwrap_or(1.0)
+}
+
+fn review_frame_max() -> usize {
+    std::env::var("REVIEW_MAX_FRAMES")
+        .ok()
+        .and_then(|v| v.trim().parse::<usize>().ok())
+        .filter(|v| *v >= 24 && *v <= 400)
+        .unwrap_or(180)
+}
+
+fn review_frame_batch() -> usize {
+    std::env::var("REVIEW_BATCH_FRAMES")
+        .ok()
+        .and_then(|v| v.trim().parse::<usize>().ok())
+        .filter(|v| *v >= 4 && *v <= 20)
+        .unwrap_or(10)
+}
+
+async fn extract_dense_frames(
+    video_path: &Path,
+    requested_fps: f64,
+    max_width: u32,
+) -> Result<DenseFrames, Box<dyn std::error::Error + Send + Sync>> {
+    if !video_path.is_file() {
+        return Err(format!("video file not found: {}", video_path.display()).into());
+    }
+    let probe = tokio::process::Command::new("ffprobe")
+        .args([
+            "-v",
+            "error",
+            "-print_format",
+            "json",
+            "-show_format",
+            "-show_streams",
+        ])
+        .arg(video_path)
+        .output()
+        .await?;
+    if !probe.status.success() {
+        return Err(format!(
+            "ffprobe failed: {}",
+            String::from_utf8_lossy(&probe.stderr)
+                .chars()
+                .take(200)
+                .collect::<String>()
+        )
+        .into());
+    }
+    let json: serde_json::Value = serde_json::from_slice(&probe.stdout).unwrap_or_default();
+    let duration = json["format"]["duration"]
+        .as_str()
+        .and_then(|s| s.parse::<f64>().ok())
+        .or_else(|| json["format"]["duration"].as_f64())
+        .unwrap_or(0.0);
+    let video_stream = json["streams"]
+        .as_array()
+        .and_then(|streams| streams.iter().find(|s| s["codec_type"] == "video"));
+    let width = video_stream.and_then(|s| s["width"].as_u64()).unwrap_or(0) as u32;
+    let height = video_stream.and_then(|s| s["height"].as_u64()).unwrap_or(0) as u32;
+
+    let max_frames = review_frame_max();
+    let mut fps = requested_fps.max(0.25);
+    if duration > 0.5 && duration * fps > max_frames as f64 {
+        fps = max_frames as f64 / duration;
+    }
+    if fps < 0.25 {
+        fps = 0.25;
+    }
+
+    let temp_dir = std::env::temp_dir().join(format!("dense_frames_{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&temp_dir)?;
+    let pattern = temp_dir.join("frame_%04d.jpg");
+    let output = tokio::process::Command::new("ffmpeg")
+        .args(["-y", "-v", "error", "-i"])
+        .arg(video_path)
+        .arg("-vf")
+        .arg(format!("fps={fps:.4},scale={max_width}:-2"))
+        .args(["-q:v", "4"])
+        .arg(&pattern)
+        .output()
+        .await?;
+    if !output.status.success() {
+        let _ = std::fs::remove_dir_all(&temp_dir);
+        return Err(format!(
+            "ffmpeg could not extract frames: {}",
+            String::from_utf8_lossy(&output.stderr)
+                .chars()
+                .take(200)
+                .collect::<String>()
+        )
+        .into());
+    }
+    let mut paths: Vec<PathBuf> = std::fs::read_dir(&temp_dir)
+        .map(|entries| {
+            entries
+                .flatten()
+                .map(|e| e.path())
+                .filter(|p| {
+                    p.extension()
+                        .and_then(|x| x.to_str())
+                        .map(|x| x.eq_ignore_ascii_case("jpg"))
+                        .unwrap_or(false)
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    paths.sort();
+    let mut frames = Vec::new();
+    for (idx, path) in paths.iter().enumerate() {
+        if let Ok(bytes) = std::fs::read(path) {
+            if !bytes.is_empty() {
+                frames.push((idx as f64 / fps, bytes));
+            }
+        }
+    }
+    let _ = std::fs::remove_dir_all(&temp_dir);
+    if frames.is_empty() {
+        return Err("no frames could be extracted".into());
+    }
+    Ok(DenseFrames {
+        frames,
+        duration,
+        width,
+        height,
+        fps,
+    })
+}
+
+async fn review_dense_frames(
+    nim: &NvidiaNimClient,
+    dense: &DenseFrames,
+    prompt: &str,
+) -> Result<ReviewResult, Box<dyn std::error::Error + Send + Sync>> {
+    let batch_size = review_frame_batch();
+    let total = dense.frames.len();
+    let batches = (total + batch_size - 1) / batch_size;
+    let aspect = if dense.height > dense.width && dense.width > 0 {
+        "vertical"
+    } else if dense.width > dense.height {
+        "horizontal"
+    } else {
+        "square"
+    };
+    let mut reviews: Vec<ReviewResult> = Vec::new();
+    for (bi, chunk) in dense.frames.chunks(batch_size).enumerate() {
+        let start = chunk.first().map(|f| f.0).unwrap_or(0.0);
+        let end = chunk.last().map(|f| f.0).unwrap_or(0.0);
+        let images: Vec<Vec<u8>> = chunk.iter().map(|f| f.1.clone()).collect();
+        let batch_prompt = format!(
+            "{prompt}\n\nDENSE VISUAL REVIEW — batch {}/{}: {} frames at ~{:.2}s intervals covering {:.1}s–{:.1}s of a {:.1}s {aspect} video ({}x{}). Judge this batch against the narration timeline in the prompt and the brief. Be strict about unreadable text, empty/dark frames, text collisions, and visual/narration mismatches. Return ONLY the JSON object described above.",
+            bi + 1,
+            batches,
+            images.len(),
+            dense.fps,
+            start,
+            end,
+            dense.duration,
+            dense.width,
+            dense.height
+        );
+        let text = nim.analyze_images_bytes(&images, &batch_prompt).await?;
+        reviews.push(parse_review_response(&text));
+    }
+    if reviews.is_empty() {
+        return Err("dense review produced no batches".into());
+    }
+    let min_score = reviews.iter().map(|r| r.score).min().unwrap_or(0);
+    let pass = reviews.iter().all(|r| r.pass) && min_score >= PASS_THRESHOLD;
+    let feedback = reviews
+        .iter()
+        .enumerate()
+        .map(|(i, r)| format!("[batch {}/{}] {}", i + 1, reviews.len(), r.feedback.trim()))
+        .collect::<Vec<_>>()
+        .join(" ");
+    let retry_hint = reviews
+        .iter()
+        .min_by_key(|r| r.score)
+        .and_then(|r| r.retry_hint.clone());
+    Ok(ReviewResult {
+        pass,
+        score: min_score,
+        feedback,
+        retry_hint,
+        failing_section: None,
+    })
+}
+
+async fn nim_frames_review_dense(
+    nim: &NvidiaNimClient,
+    output_url: &str,
+    prompt: &str,
+) -> Result<ReviewResult, Box<dyn std::error::Error + Send + Sync>> {
+    let local = Path::new(output_url).is_file();
+    let (video_path, should_delete) = if local {
+        (PathBuf::from(output_url), false)
+    } else {
+        match download_to_temp(output_url).await? {
+            Some((p, _)) => (p, true),
+            None => return Err("could not download artifact for frame review".into()),
+        }
+    };
+    let dense = extract_dense_frames(&video_path, review_frame_fps(), 800).await?;
+    let result = review_dense_frames(nim, &dense, prompt).await;
+    if should_delete {
+        let _ = std::fs::remove_file(&video_path);
+    }
+    result
+}
+
+async fn sample_frames_and_analyze_dense(
+    nim: &NvidiaNimClient,
+    video_path: &Path,
+    prompt: &str,
+) -> Result<String, String> {
+    let dense = extract_dense_frames(video_path, review_frame_fps(), 640)
+        .await
+        .map_err(|e| format!("dense frame extraction failed: {e}"))?;
+    let batch_size = 24usize;
+    let total = dense.frames.len();
+    let batches = (total + batch_size - 1) / batch_size;
+    let mut parts = Vec::new();
+    for (bi, chunk) in dense.frames.chunks(batch_size).enumerate() {
+        let start = chunk.first().map(|f| f.0).unwrap_or(0.0);
+        let end = chunk.last().map(|f| f.0).unwrap_or(0.0);
+        let images: Vec<Vec<u8>> = chunk.iter().map(|f| f.1.clone()).collect();
+        let p = format!(
+            "The {} attached images are a dense sample of one video (batch {}/{}, ~{:.2}s apart, covering {:.1}s–{:.1}s of {:.1}s). Analyze the video as a whole: overall content, narrative arc, scene changes, text/graphics present, visual style, and anything notable. {prompt}",
+            images.len(),
+            bi + 1,
+            batches,
+            dense.fps,
+            start,
+            end,
+            dense.duration
+        );
+        let text = nim
+            .analyze_images_bytes(&images, &p)
+            .await
+            .map_err(|e| format!("NIM vision analysis failed: {e}"))?;
+        parts.push(text);
+    }
+    Ok(parts.join("\n\n"))
 }
