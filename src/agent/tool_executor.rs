@@ -3913,6 +3913,14 @@ pub async fn execute_tool_gemini(name: &str, args: &HashMap<String, Value>) -> S
         // Audio operations
         "extract_audio" => execute_extract_audio_gemini(args),
         "add_audio" => execute_add_audio_gemini(args),
+        "add_background_music" => {
+            let args_json: Value = Value::Object(
+                args.iter()
+                    .map(|(k, v)| (k.clone(), v.clone()))
+                    .collect::<serde_json::Map<String, Value>>(),
+            );
+            execute_add_background_music(&args_json)
+        }
         "adjust_volume" => execute_adjust_volume_gemini(args),
         "fade_audio" => execute_fade_audio_gemini(args),
 
@@ -13016,6 +13024,43 @@ async fn execute_generate_sound_effect_with_state_gemini(
 }
 
 /// Generate music using Eleven Labs Eleven Music (Claude version)
+async fn generate_music_with_client(
+    prompt: &str,
+    duration_seconds: f64,
+    output_file: &str,
+    ctx: &ToolExecutionContext,
+) -> String {
+    let Some(ref client) = ctx.app_state.elevenlabs_client else {
+        return "❌ ELEVEN_LABS_API_KEY not set — video saved without music".to_string();
+    };
+    let duration_ms = (duration_seconds * 1000.0) as u32;
+    match client.compose_music(prompt, duration_ms).await {
+        Ok(bytes) => {
+            let output_file = ensure_outputs_directory(output_file);
+            if let Err(e) = tokio::fs::write(&output_file, &bytes).await {
+                return format!("❌ Failed to save music file: {e}");
+            }
+            let cloud = crate::cloud_storage::upload_local_file_to_cloud(
+                &output_file,
+                "audio/mpeg",
+                ctx.user_id.unwrap_or(0),
+                &ctx.session_id,
+                ctx.workflow_id,
+                &ctx.app_state,
+            )
+            .await
+            .ok();
+            match cloud {
+                Some(url) => format!(
+                    "✅ Generated music using Eleven Music and saved to: {output_file}\n📤 Cloud URL: {url}"
+                ),
+                None => format!("✅ Generated music using Eleven Music and saved to: {output_file}"),
+            }
+        }
+        Err(e) => format!("❌ Failed to generate music (ElevenLabs API error): {e}"),
+    }
+}
+
 async fn execute_generate_music_with_state_claude(
     args: &Value,
     ctx: &ToolExecutionContext,
@@ -13035,6 +13080,7 @@ async fn execute_generate_music_with_state_claude(
     if duration_ms < 10000 || duration_ms > 300000 {
         return "❌ Error: duration_seconds must be between 10 and 300 seconds".to_string();
     }
+    return generate_music_with_client(prompt, duration_seconds, &output_file, ctx).await;
 
     tracing::info!(
         "🎵 generate_music: Starting music generation - Prompt: '{}', Duration: {}s",
@@ -13132,6 +13178,7 @@ async fn execute_generate_music_with_state_gemini(
     if duration_ms < 10000 || duration_ms > 300000 {
         return "❌ Error: duration_seconds must be between 10 and 300 seconds".to_string();
     }
+    return generate_music_with_client(prompt, duration_seconds, &output_file, ctx).await;
 
     tracing::info!(
         "🎵 generate_music: Starting music generation - Prompt: '{}', Duration: {}s",
@@ -25271,3 +25318,56 @@ async fn execute_manim_execute_script_gemini(args: &HashMap<String, Value>) -> S
 // =============================================================================
 // BLENDER EXECUTE BPY SCRIPT — consolidated Blender tool (Claude)
 // =============================================================================
+
+/// Shared background-music mixer for the Gemini/NIM dispatcher. The NIM path
+/// previously returned "Unknown tool" because only the Claude match had the arm.
+fn execute_add_background_music(args: &Value) -> String {
+    let input = args["input_file"].as_str().unwrap_or("");
+    let output_raw = args["output_file"].as_str().unwrap_or("");
+    let output = ensure_outputs_directory(output_raw);
+    let mood = args["mood"].as_str().unwrap_or("");
+    let volume = args["music_volume"].as_f64().unwrap_or(0.22) as f32;
+    let offset = args["offset_seconds"].as_f64().unwrap_or(0.0);
+    let fade = args["fade_seconds"].as_f64().unwrap_or(1.5) as f32;
+    let explicit = args["music_file"].as_str().unwrap_or("");
+
+    if input.is_empty() || output_raw.is_empty() {
+        return "❌ add_background_music: input_file and output_file are required".to_string();
+    }
+
+    let music_file = if !explicit.is_empty() {
+        explicit.to_string()
+    } else {
+        match crate::services::music_bed::pick_music_bed(mood) {
+            Some(bed) => format!("{}/{}", crate::services::music_bed::MUSIC_LIBRARY_DIR, bed),
+            None => {
+                let beds = crate::services::music_bed::list_music_beds();
+                if beds.is_empty() {
+                    return "❌ add_background_music: no music beds found in music_library/"
+                        .to_string();
+                }
+                format!(
+                    "{}/{}",
+                    crate::services::music_bed::MUSIC_LIBRARY_DIR,
+                    beds[0]
+                )
+            }
+        }
+    };
+    let music_file = music_file.replace(
+        "MUSIC_LIBRARY_DIR_PLACEHOLDER",
+        crate::services::music_bed::MUSIC_LIBRARY_DIR,
+    );
+
+    crate::services::music_bed::add_background_music_impl(
+        input,
+        &music_file,
+        &output,
+        volume,
+        offset,
+        fade,
+        fade,
+    )
+    .map(|out| format!("✅ Background music added ({}): {}", music_file, out))
+    .unwrap_or_else(|e| format!("❌ add_background_music failed: {e}"))
+}

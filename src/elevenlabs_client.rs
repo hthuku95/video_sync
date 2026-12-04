@@ -222,6 +222,36 @@ impl ElevenLabsClient {
         Ok(response_data.generation_id)
     }
 
+    /// Compose a music bed synchronously (current ElevenLabs Music API).
+    /// The `/v1/music` compose endpoint returns the audio bytes directly;
+    /// model ids are music_v1 / music_v2 / music_v2_5 (v1 retires Jan 2027).
+    pub async fn compose_music(
+        &self,
+        prompt: &str,
+        duration_ms: u32,
+    ) -> Result<Vec<u8>, Box<dyn std::error::Error + Send + Sync>> {
+        let url = format!("{}/music?output_format=mp3_44100_128", self.base_url);
+        let body = serde_json::json!({
+            "prompt": prompt,
+            "music_length_ms": duration_ms,
+            "model_id": "music_v2_5",
+        });
+        let response = self
+            .client
+            .post(&url)
+            .header("xi-api-key", &self.api_key)
+            .header("Content-Type", "application/json")
+            .json(&body)
+            .send()
+            .await?;
+        let status = response.status();
+        if !status.is_success() {
+            let error_text = response.text().await.unwrap_or_default();
+            return Err(format!("Eleven Labs Music API error ({}): {}", status, error_text).into());
+        }
+        Ok(response.bytes().await?.to_vec())
+    }
+
     /// Check music generation status (Step 2: Poll for result)
     pub async fn get_music_status(
         &self,

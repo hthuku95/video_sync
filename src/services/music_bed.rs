@@ -110,22 +110,31 @@ pub fn add_background_music_impl(
         .arg("-i")
         .arg(music_file);
 
-    let filter = if music_dur > 0.0 && music_dur < dur {
-        // Loop bed across the full duration
+    // Sidechain-duck the music under the existing narration, then normalize
+    // the final mix. This is the "voiceover carve" the media docs ask for:
+    // the narration is the sidechain, so the bed dips only while speech plays.
+    let music_chain = if music_dur > 0.0 && music_dur < dur {
         format!(
-            "[1:a]aloop=loop=-1:size=2^{}/{}:fade=t=in:st=0:d={}:fade=t=out:st={}:d={},volume={}[m];[0:a][m]amix=inputs=2:duration=first:dropout_transition=2:weights=1 {}[aout]",
-            16, music_dur, fade_in, (dur - fade_out).max(0.0), fade_out, volume as f64, 1.0 - volume as f64
+            "[1:a]aloop=loop=-1:size=2^{}/{}:fade=t=in:st=0:d={}:fade=t=out:st={}:d={},volume={}[m]",
+            16,
+            music_dur,
+            fade_in,
+            (dur - fade_out).max(0.0),
+            fade_out,
+            volume as f64
         )
     } else {
         format!(
-            "[1:a]atrim=0:{dur}:fade=t=in:st=0:d={fi}:fade=t=out:st={fo}:d={fo},volume={vol}[m];[0:a][m]amix=inputs=2:duration=first:dropout_transition=2:weights=1 {w}[aout]",
+            "[1:a]atrim=0:{dur}:fade=t=in:st=0:d={fi}:fade=t=out:st={fo}:d={fo},volume={vol}[m]",
             dur = dur,
             fi = fade_in,
             fo = (dur - fade_out).max(0.0),
-            vol = volume as f64,
-            w = 1.0 - volume
+            vol = volume as f64
         )
     };
+    let filter = format!(
+        "{music_chain};[0:a]asplit=2[voice][sc];[m][sc]sidechaincompress=threshold=0.03:ratio=8:attack=20:release=400:makeup=1[ducked];[voice][ducked]amix=inputs=2:duration=first:dropout_transition=2:weights=1 1,loudnorm=I=-16:TP=-1.5:LRA=11[aout]"
+    );
 
     command
         .arg("-filter_complex")

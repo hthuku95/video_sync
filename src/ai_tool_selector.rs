@@ -270,6 +270,7 @@ fn narrative_core() -> Vec<&'static str> {
         "add_voiceover_to_video",
         "generate_text_to_speech",
         "add_audio",
+        "add_audio_delay",
         "transcribe_audio_url",
         "trim_video",
         "split_video",

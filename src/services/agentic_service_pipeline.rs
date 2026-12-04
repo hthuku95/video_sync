@@ -2306,7 +2306,7 @@ async fn generate_execution_plan(
         )
     } else {
         format!(
-            "{tool_hints}, generate_music (model-selected music bed; prompt or catalog fallback), generate_sound_effect (2-4 timed SFX at transitions), add_background_music (mix the bed under narration), add_audio (final mix)"
+            "{tool_hints}, generate_music (model-selected music bed; prompt or catalog fallback), generate_sound_effect (2-4 timed SFX at transitions), add_audio_delay (place SFX at a cue time), add_background_music (sidechain-ducked bed under narration), add_audio (final mix)"
         )
     };
 
