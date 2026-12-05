@@ -1382,6 +1382,9 @@ Call `hyperframes_capture(url="{url}")`. This returns real screenshots of the si
 ## STEP 0.6: USE THE CAPTURED BRAND FONTS (MANDATORY)
 The capture response includes a `Site fonts` list from the real page. Use one of those exact families for headlines/body (`font-family: "<family>", ...`), and declare `@font-face` when the capture returns a font URL. Do not substitute Inter/system fonts unless the site itself uses them — the render gate rejects a landing-page composition that ignores every captured family.
 
+## STEP 0.7: USE THE CAPTURED BRAND PALETTE (MANDATORY)
+The capture response includes a `Brand palette` list and brand CSS variables from the real page. Use at least one of those exact hex colors for the background or accent, and keep the rest of the palette coherent with it. Do not substitute a generic theme — the render gate rejects a landing-page composition that ignores every captured color.
+
 Do NOT use `hyperframes_catalog` or `hyperframes_add_block` for this service — write the composition HTML directly from the timeline and the captured visuals.
 
 ## MANDATORY TOOL SEQUENCE (NARRATION-FIRST — DO NOT SKIP OR REORDER)

@@ -1483,6 +1483,20 @@ async fn hf_rewrite_capture_urls(html: String, ctx: &ToolExecutionContext) -> St
     out
 }
 
+/// True when a composition references the given hex color (3- or 6-digit form).
+fn html_uses_palette_color(html_lower: &str, color: &str) -> bool {
+    let c = color.trim().trim_start_matches('#').to_ascii_lowercase();
+    if c.is_empty() || !c.chars().all(|ch| ch.is_ascii_hexdigit()) {
+        return false;
+    }
+    let expanded = if c.len() == 3 {
+        c.chars().flat_map(|ch| [ch, ch]).collect::<String>()
+    } else {
+        c.clone()
+    };
+    html_lower.contains(&format!("#{c}")) || html_lower.contains(&format!("#{expanded}"))
+}
+
 /// Landing-page samples must show the prospect's actual product, not just
 /// typography or a particle field. Capture is a real tool that uploads site
 /// screenshots to cloud storage; when the model skips it, the render is
@@ -1604,6 +1618,36 @@ async fn landing_page_media_gate(html: &str, ctx: &ToolExecutionContext) -> Opti
             return Some(format!(
                 "❌ hyperframes_render REJECTED: use the site's captured font family (one of: {}). Declare it in a font-family rule instead of falling back to Inter/system fonts.",
                 capture_fonts.join(", ")
+            ));
+        }
+    }
+
+    // T5: keep the composition on the captured brand palette.
+    let capture_palette: Vec<String> = capture_manifest
+        .as_deref()
+        .and_then(|c| serde_json::from_str::<serde_json::Value>(c).ok())
+        .and_then(|v| v.get("palette").and_then(|p| p.as_array()).cloned())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|c| c.as_str().map(str::to_string))
+                .collect()
+        })
+        .unwrap_or_default();
+    if !capture_palette.is_empty() {
+        let html_lower = html.to_ascii_lowercase();
+        let uses_captured_color = capture_palette
+            .iter()
+            .take(10)
+            .any(|color| html_uses_palette_color(&html_lower, color));
+        if !uses_captured_color {
+            return Some(format!(
+                "❌ hyperframes_render REJECTED: use at least one of the site's captured palette colors (top: {}). Do not substitute a generic theme.",
+                capture_palette
+                    .iter()
+                    .take(10)
+                    .cloned()
+                    .collect::<Vec<_>>()
+                    .join(", ")
             ));
         }
     }
@@ -2805,12 +2849,54 @@ async fn execute_skill_tool(
                         out.push_str("Declare `font-family: \"<family>\"` in the composition; do not substitute Inter/system fonts.\n");
                     }
 
+                    // T5: the capture also carries the real page's color tokens.
+                    // Surface them so the agent builds a consistent brand palette
+                    // instead of inventing a generic theme.
+                    let palette: Vec<String> = value
+                        .get("brand")
+                        .and_then(|b| b.get("colors"))
+                        .and_then(|v| v.as_array())
+                        .map(|arr| {
+                            arr.iter()
+                                .filter_map(|c| c.as_str().map(str::to_string))
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    let css_variables: serde_json::Map<String, serde_json::Value> = value
+                        .get("brand")
+                        .and_then(|b| b.get("cssVariables"))
+                        .and_then(|v| v.as_object())
+                        .map(|obj| {
+                            obj.iter()
+                                .take(24)
+                                .map(|(k, v)| (k.clone(), v.clone()))
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    if !palette.is_empty() {
+                        out.push_str("\nBrand palette (from the real page — use these exact colors):\n");
+                        for color in palette.iter().take(12) {
+                            out.push_str(&format!("- {color}\n"));
+                        }
+                        if !css_variables.is_empty() {
+                            out.push_str("Brand CSS variables:\n");
+                            for (key, value) in css_variables.iter().take(12) {
+                                if let Some(value) = value.as_str() {
+                                    out.push_str(&format!("- {key}: {value}\n"));
+                                }
+                            }
+                        }
+                        out.push_str("Use at least one of these exact hex colors for the background/accent; do not substitute a generic theme.\n");
+                    }
+
                     if let Some(wid) = ctx.workflow_id {
-                        if !cloud_urls.is_empty() || !fonts.is_empty() {
+                        if !cloud_urls.is_empty() || !fonts.is_empty() || !palette.is_empty() {
                             let payload = serde_json::json!({
                                 "urls": cloud_urls,
                                 "source_url": url,
                                 "fonts": fonts,
+                                "palette": palette,
+                                "css_variables": css_variables,
                             });
                             let _ = crate::services::workflow_artifact::WorkflowArtifact::save(
                                 &ctx.app_state.db_pool,
