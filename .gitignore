@@ -82,6 +82,11 @@ cache/
 *.wma
 *.m4a
 
+# Bundled CC-BY music beds — required by the local music fallback in the
+# runtime image (Dockerfile.build COPY music_library). Do not ignore these.
+!music_library/
+!music_library/*.mp3
+
 # Image files (if not needed in repo)
 *.jpg
 *.jpeg
