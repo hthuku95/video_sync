@@ -1,0 +1,32 @@
+name: Check
+
+# Compile/test validation on GitHub runners. Production deploys are owned by
+# build-and-push.yml (master only); this workflow never pushes an image or
+# touches Render, so feature branches can be validated safely.
+on:
+  push:
+    branches-ignore: [master]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@v2
+
+      - name: Install Rust 1.91 + lld
+        run: |
+          rustup toolchain install 1.91.0 --profile minimal
+          rustup default 1.91.0
+          sudo apt-get update
+          sudo apt-get install -y lld
+
+      - name: Cargo check (lib + tests)
+        run: cargo check --lib --tests
+
+      - name: Skill registry tests
+        run: cargo test --lib services::skill_registry::tests

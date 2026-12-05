@@ -356,6 +356,16 @@ fn nim_text_timeout() -> std::time::Duration {
 }
 
 impl NvidiaNimClient {
+    /// Model id currently configured for this client.
+    pub fn model_id(&self) -> &str {
+        &self.model
+    }
+
+    /// API key, used to construct a same-account fallback client.
+    pub fn api_key(&self) -> &str {
+        &self.api_key
+    }
+
     /// Create a new text + tool-calling NIM client.
     /// Model from `NVIDIA_NIM_MODEL` env var (default: google/gemma-4-31b-it).
     pub fn new(api_key: String) -> Self {
