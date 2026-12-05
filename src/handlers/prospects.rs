@@ -2415,11 +2415,10 @@ fn extract_instagram_handle(description: &str) -> Option<String> {
 
 fn extract_business_email(description: &str) -> Option<String> {
     let regex = Regex::new(r"(?i)\b[a-z0-9._%+\-]+@[a-z0-9.\-]+\.[a-z]{2,}\b").ok()?;
-    regex.find(description).map(|m| {
-        m.as_str()
-            .trim_matches(|c: char| ",.;:()[]{}".contains(c))
-            .to_string()
-    })
+    let candidates: Vec<&str> = regex.find_iter(description).map(|m| m.as_str()).collect();
+    // Never promote a support/ticket inbox to business_email. Pick the best
+    // sendable candidate instead (role > personal > generic).
+    crate::services::email_quality::best_email(candidates).map(|(email, _)| email)
 }
 
 fn extract_external_url(description: &str) -> Option<String> {
@@ -2550,15 +2549,15 @@ pub(crate) fn kick_caption_signals(text: &str) -> Vec<String> {
 }
 
 fn extract_best_business_email(description: &str) -> Option<String> {
-    extract_business_email(description).or_else(|| {
-        let normalized = normalize_obfuscated_contact_text(description);
-        let regex = Regex::new(r"(?i)\b[a-z0-9._%+\-]+@[a-z0-9.\-]+\.[a-z]{2,}\b").ok()?;
-        regex.find(&normalized).map(|m| {
-            m.as_str()
-                .trim_matches(|c: char| ",.;:()[]{}".contains(c))
-                .to_string()
-        })
-    })
+    let regex = Regex::new(r"(?i)\b[a-z0-9._%+\-]+@[a-z0-9.\-]+\.[a-z]{2,}\b").ok()?;
+    let mut candidates: Vec<String> = regex
+        .find_iter(description)
+        .map(|m| m.as_str().to_string())
+        .collect();
+    let normalized = normalize_obfuscated_contact_text(description);
+    candidates.extend(regex.find_iter(&normalized).map(|m| m.as_str().to_string()));
+    let refs: Vec<&str> = candidates.iter().map(String::as_str).collect();
+    crate::services::email_quality::best_email(refs).map(|(email, _)| email)
 }
 
 fn extract_best_external_url(description: &str) -> Option<String> {
@@ -3812,6 +3811,7 @@ async fn bulk_send_prospect_emails(
     // Collect candidate list, skipping prospects without an email script.
     let mut candidates: Vec<(uuid::Uuid, String, String, String, String)> = Vec::new();
     let mut skipped_no_script = 0usize;
+    let mut skipped_unsendable = 0usize;
     for r in rows {
         let id: uuid::Uuid = r.get("id");
         let name: String = r.get("display_name");
@@ -3826,11 +3826,15 @@ async fn bulk_send_prospect_emails(
         let service: String = r
             .get::<Option<String>, _>("service_type")
             .unwrap_or_else(|| "landing_page".to_string());
+        let sendable_email = crate::services::email_quality::classify_email(&email).is_sendable();
         match (script, samples_only) {
-            // Full mode: an outreach script is required (the email sends it).
-            (Some(s), false) if !s.is_empty() => candidates.push((id, name, email, s, service)),
-            // Samples-only mode: scripts are irrelevant — the sample is the
-            // outreach surface. Prospects without scripts are eligible.
+            // Full mode: an outreach script AND a sendable (non-support)
+            // address are required.
+            (Some(s), false) if !s.is_empty() && sendable_email => {
+                candidates.push((id, name, email, s, service))
+            }
+            (Some(_), false) if !sendable_email => skipped_unsendable += 1,
+            // Samples-only mode: scripts are irrelevant and no email is sent.
             (_, true) => candidates.push((id, name, email, String::new(), service)),
             _ => skipped_no_script += 1,
         }
@@ -3847,6 +3851,7 @@ async fn bulk_send_prospect_emails(
                 "No prospects with emails and outreach scripts to send. Generate outreach first.".to_string()
             },
             "skipped_no_script": skipped_no_script,
+            "skipped_unsendable_email": skipped_unsendable,
         })));
     }
 
@@ -4988,6 +4993,21 @@ async fn send_prospect_email_handler(
             ));
         }
     };
+
+    let email_quality = crate::services::email_quality::classify_email(&to_email);
+    if !email_quality.is_sendable() {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            Json(ErrorResponse {
+                success: false,
+                message: format!(
+                    "Refusing to send to a {} address ({}). Use a founder/partnership contact instead.",
+                    email_quality.as_str(),
+                    to_email
+                ),
+            }),
+        ));
+    }
 
     let script = match email_script {
         Some(s) if !s.is_empty() => s,

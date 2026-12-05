@@ -34,3 +34,6 @@ jobs:
 
       - name: Skill registry tests
         run: cargo test --lib services::skill_registry::tests
+
+      - name: Email quality tests
+        run: cargo test --lib services::email_quality::tests

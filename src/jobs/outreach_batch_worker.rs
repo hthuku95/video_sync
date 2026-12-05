@@ -312,6 +312,25 @@ async fn send_email_for_item(
     prospect_email: &str,
     attempts: i32,
 ) -> Result<bool, String> {
+    // Support/ticket inboxes are not sales contacts. Refuse before spending a
+    // send (and before opening a ticket in the prospect's helpdesk).
+    let email_quality = crate::services::email_quality::classify_email(prospect_email);
+    if !email_quality.is_sendable() {
+        mark_item(
+            state,
+            item_id,
+            "skipped",
+            Some(&format!(
+                "email_quality: {} — refusing to send to {}",
+                email_quality.as_str(),
+                prospect_email
+            )),
+        )
+        .await;
+        maybe_complete_batch(state, batch_id).await;
+        return Ok(true);
+    }
+
     let script: Option<String> =
         sqlx::query_scalar("SELECT email_script FROM prospects WHERE id = $1")
             .bind(prospect_id)
