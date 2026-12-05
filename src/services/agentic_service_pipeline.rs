@@ -1379,6 +1379,9 @@ Use the extracted content to understand:
 ## STEP 0.5: CAPTURE THE REAL PRODUCT VISUALS (MANDATORY)
 Call `hyperframes_capture(url="{url}")`. This returns real screenshots of the site and uploads them to the cloud. The render gate REQUIRES at least one of those exact cloud URLs inside an `<img>`, `<video>`, or CSS `background`/`background-image: url(...)`. Stock photos, Pexels images, data URIs, and text/particle-only compositions are rejected before render. Keep the capture URL list; you will paste one into the composition.
 
+## STEP 0.6: USE THE CAPTURED BRAND FONTS (MANDATORY)
+The capture response includes a `Site fonts` list from the real page. Use one of those exact families for headlines/body (`font-family: "<family>", ...`), and declare `@font-face` when the capture returns a font URL. Do not substitute Inter/system fonts unless the site itself uses them — the render gate rejects a landing-page composition that ignores every captured family.
+
 Do NOT use `hyperframes_catalog` or `hyperframes_add_block` for this service — write the composition HTML directly from the timeline and the captured visuals.
 
 ## MANDATORY TOOL SEQUENCE (NARRATION-FIRST — DO NOT SKIP OR REORDER)
