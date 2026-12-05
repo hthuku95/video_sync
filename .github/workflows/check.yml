@@ -20,8 +20,9 @@ jobs:
 
       - name: Install Rust 1.91 + lld
         run: |
-          rustup toolchain install 1.91.0 --profile minimal
-          rustup default 1.91.0
+          # 1.91 (not 1.91.0): the lockfile's AWS crates require 1.91.1.
+          rustup toolchain install 1.91 --profile minimal
+          rustup default 1.91
           sudo apt-get update
           sudo apt-get install -y lld
 
