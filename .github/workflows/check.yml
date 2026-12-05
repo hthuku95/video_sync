@@ -1,0 +1,36 @@
+name: Check
+
+# Compile/test validation on GitHub runners. Production deploys are owned by
+# build-and-push.yml (master only); this workflow never pushes an image or
+# touches Render, so feature branches can be validated safely.
+on:
+  push:
+    branches-ignore: [master]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@v2
+
+      - name: Install Rust 1.91 + lld
+        run: |
+          # 1.91 (not 1.91.0): the lockfile's AWS crates require 1.91.1.
+          rustup toolchain install 1.91 --profile minimal
+          rustup default 1.91
+          sudo apt-get update
+          sudo apt-get install -y lld
+
+      # Library only: tests/ still contains stale integration tests for
+      # modules that were removed (job_claimer, twitch_mapper); they are not
+      # part of this build and would fail for unrelated reasons.
+      - name: Cargo check (lib)
+        run: cargo check --lib
+
+      - name: Skill registry tests
+        run: cargo test --lib services::skill_registry::tests

@@ -1307,11 +1307,22 @@ IMPORTANT: For fetching website content, use `browserbase_crawl_website(url)` �
                                         };
 
                                     let tool_started = std::time::Instant::now();
-                                    let tool_result = crate::agent::tool_executor::execute_tool_gemini_with_context(
-                                        &function_name,
-                                        &function_call.args,
-                                        &exec_context
-                                    ).await;
+                                    let tool_timeout = tool_timeout_secs();
+                                    let tool_result = match timeout(
+                                        Duration::from_secs(tool_timeout),
+                                        crate::agent::tool_executor::execute_tool_gemini_with_context(
+                                            &function_name,
+                                            &function_call.args,
+                                            &exec_context,
+                                        ),
+                                    )
+                                    .await
+                                    {
+                                        Ok(result) => result,
+                                        Err(_) => format!(
+                                            "❌ TOOL_TIMEOUT: `{function_name}` made no progress for {tool_timeout}s and was aborted. Do not retry the identical call — use a smaller step or a different tool."
+                                        ),
+                                    };
                                     let tool_ms = tool_started.elapsed().as_millis() as u64;
                                     ledger.tool_calls += 1;
                                     if let Some(wid) = workflow_id {
@@ -2598,13 +2609,29 @@ async fn execute_tool_call_in_loop(
     }
 
     // Structured trace + budget counting for every real tool execution.
+    // Bound every tool call: a hung render/download used to stall the whole
+    // workflow for 25+ minutes with the turn-level model timeout already past.
     let started = std::time::Instant::now();
-    let result = crate::agent::tool_executor::execute_tool_gemini_with_context(
-        tool_name,
-        args_map,
-        exec_context,
+    let tool_timeout = tool_timeout_secs();
+    let result = match timeout(
+        Duration::from_secs(tool_timeout),
+        crate::agent::tool_executor::execute_tool_gemini_with_context(tool_name, args_map, exec_context),
     )
-    .await;
+    .await
+    {
+        Ok(result) => result,
+        Err(_) => {
+            tracing::error!(
+                tool = tool_name,
+                timeout_secs = tool_timeout,
+                "⏱️ tool made no progress — aborting the call"
+            );
+            format!(
+                "❌ TOOL_TIMEOUT: `{tool_name}` made no progress for {tool_timeout}s and was aborted. \
+                 Do not retry the identical call — use a smaller step or a different tool."
+            )
+        }
+    };
     let elapsed_ms = started.elapsed().as_millis() as u64;
 
     ledger.tool_calls += 1;
@@ -2727,6 +2754,38 @@ fn max_provider_turns() -> usize {
         .and_then(|v| v.trim().parse::<usize>().ok())
         .filter(|&v| v >= 1 && v <= 1000)
         .unwrap_or(100)
+}
+
+/// Per-tool no-progress bound. A render/download/LLM-backed tool that stops
+/// making progress is aborted and returned to the model as a normal tool error,
+/// so the agent can choose a smaller step instead of the workflow hanging.
+/// Override with `AGENT_TOOL_TIMEOUT_SECS` (60..7200; default 1200 = 20 min).
+fn tool_timeout_secs() -> u64 {
+    std::env::var("AGENT_TOOL_TIMEOUT_SECS")
+        .ok()
+        .and_then(|v| v.trim().parse::<u64>().ok())
+        .filter(|&v| (60..=7200).contains(&v))
+        .unwrap_or(1200)
+}
+
+/// Fast NIM model used when the primary model misses its turn deadline.
+/// Override with `NVIDIA_NIM_FALLBACK_MODEL`.
+fn nim_fallback_model() -> String {
+    std::env::var("NVIDIA_NIM_FALLBACK_MODEL")
+        .ok()
+        .map(|v| v.trim().to_string())
+        .filter(|v| !v.is_empty())
+        .unwrap_or_else(|| "nvidia/nemotron-3.5-lightning-30b-a3b".to_string())
+}
+
+/// Faster deadline for the fallback model (seconds). Override with
+/// `NVIDIA_NIM_FALLBACK_TIMEOUT_SECS` (60..1800; default 300).
+fn nim_fallback_timeout_secs() -> u64 {
+    std::env::var("NVIDIA_NIM_FALLBACK_TIMEOUT_SECS")
+        .ok()
+        .and_then(|v| v.trim().parse::<u64>().ok())
+        .filter(|&v| (60..=1800).contains(&v))
+        .unwrap_or(300)
 }
 
 impl RunLedger {
@@ -2875,10 +2934,20 @@ async fn execute_read_only_batch(
             joinset.spawn(async move {
                 let started = std::time::Instant::now();
                 let args_map = to_args_map(&args);
-                let result = crate::agent::tool_executor::execute_tool_gemini_with_context(
-                    &name, &args_map, &ctx,
+                let tool_timeout = tool_timeout_secs();
+                let result = match timeout(
+                    Duration::from_secs(tool_timeout),
+                    crate::agent::tool_executor::execute_tool_gemini_with_context(
+                        &name, &args_map, &ctx,
+                    ),
                 )
-                .await;
+                .await
+                {
+                    Ok(result) => result,
+                    Err(_) => format!(
+                        "❌ TOOL_TIMEOUT: `{name}` made no progress for {tool_timeout}s and was aborted."
+                    ),
+                };
                 (idx, name, result, started.elapsed().as_millis() as u64)
             });
         }
@@ -3778,6 +3847,11 @@ where
     // premature and nudged instead of being accepted as the final answer —
     // this is what stops the agent from quitting after generate_narration.
     let mut final_artifact_seen: bool = false;
+    // Fast-model fallback, used at most once if the primary misses its
+    // deadline. Same account/key, smaller tool-capable model.
+    let fallback_model = nim_fallback_model();
+    let mut fallback_client: Option<crate::nvidia_nim_client::NvidiaNimClient> = None;
+    let mut fallback_used = false;
 
     for turn in 0..max_turns {
         if workflow_cancel_requested(exec_context).await {
@@ -3802,13 +3876,50 @@ where
             .and_then(|v| v.trim().parse::<u64>().ok())
             .filter(|v| *v >= 30)
             .unwrap_or(900);
-        let response = timeout(
-            Duration::from_secs(nim_turn_timeout),
-            nim_client.generate_single(messages, tools),
-        )
-        .await
-        .map_err(|_| format!("NVIDIA NIM timeout after {nim_turn_timeout}s"))?
-        .map_err(|e| format!("NVIDIA NIM API error: {}", e))?;
+        let using_fallback = fallback_client.is_some();
+        let active_timeout = if using_fallback {
+            nim_fallback_timeout_secs()
+        } else {
+            nim_turn_timeout
+        };
+        let active_model = fallback_client
+            .as_ref()
+            .map(|client| client.model_id().to_string())
+            .unwrap_or_else(|| nim_client.model_id().to_string());
+        let response = {
+            let client = fallback_client.as_ref().unwrap_or(nim_client);
+            timeout(
+                Duration::from_secs(active_timeout),
+                client.generate_single(messages, tools),
+            )
+            .await
+        };
+
+        let response = match response {
+            Ok(Ok(response)) => response,
+            Ok(Err(e)) => return Err(format!("NVIDIA NIM API error: {}", e)),
+            Err(_) if !fallback_used && nim_client.model_id() != fallback_model.as_str() => {
+                fallback_used = true;
+                tracing::warn!(
+                    "⏱️ NVIDIA NIM model {} timed out after {}s; retrying on fast fallback {}",
+                    active_model,
+                    active_timeout,
+                    fallback_model
+                );
+                send_progress("⚡ Primary model timed out — retrying on the fast fallback…");
+                fallback_client = Some(crate::nvidia_nim_client::NvidiaNimClient::with_model(
+                    nim_client.api_key().to_string(),
+                    fallback_model.clone(),
+                ));
+                continue;
+            }
+            Err(_) => {
+                return Err(format!(
+                    "NVIDIA NIM timeout after {}s on model {}",
+                    active_timeout, active_model
+                ))
+            }
+        };
 
         let (response, usage) = response;
         ledger.record("nvidia_nim", &usage, true);

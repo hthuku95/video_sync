@@ -13,7 +13,7 @@ use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use uuid::Uuid;
 
-const MAX_CATALOG_CHARS: usize = 8_000;
+const MAX_CATALOG_CHARS: usize = 14_000;
 const MAX_SKILL_BODY_CHARS: usize = 60_000;
 
 #[derive(Clone, Debug)]
@@ -25,35 +25,94 @@ pub struct SkillDescriptor {
     pub db_id: Option<Uuid>,
 }
 
-fn parse_skill_file(text: &str) -> (String, String, String) {
+#[derive(Debug, Default, serde::Deserialize)]
+struct SkillFrontmatter {
+    #[serde(default)]
+    name: Option<String>,
+    #[serde(default)]
+    description: Option<String>,
+}
+
+/// Split a SKILL.md into its YAML frontmatter and Markdown body. The opening
+/// delimiter must be the first non-BOM line; the closing delimiter is the next
+/// line that is exactly `---`.
+fn split_frontmatter(text: &str) -> Option<(&str, &str)> {
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
     let mut lines = text.lines();
-    let first = lines.next().unwrap_or("").trim();
-    if first != "---" {
+    if lines.next().map(str::trim) != Some("---") {
+        return None;
+    }
+    let rest_start = text.find('\n').map(|i| i + 1).unwrap_or(text.len());
+    let rest = &text[rest_start..];
+    let mut offset = 0usize;
+    for line in rest.split_inclusive('\n') {
+        let trimmed = line.trim_end_matches(['\r', '\n']).trim();
+        if trimmed == "---" {
+            let frontmatter = &rest[..offset];
+            let body_start = offset + line.len();
+            return Some((frontmatter, &rest[body_start..]));
+        }
+        offset += line.len();
+    }
+    None
+}
+
+/// Best-effort parser for malformed YAML. Keeps a skill loadable even when one
+/// field is invalid, while the YAML path below handles the normal case.
+fn parse_frontmatter_fallback(frontmatter: &str) -> (String, String) {
+    let mut name = String::new();
+    let mut description_parts: Vec<String> = Vec::new();
+    let mut collecting_description = false;
+    for line in frontmatter.lines() {
+        let trimmed = line.trim();
+        if let Some(value) = trimmed.strip_prefix("name:") {
+            name = value
+                .trim()
+                .trim_matches('"')
+                .trim_matches('\'')
+                .to_string();
+            collecting_description = false;
+        } else if let Some(value) = trimmed.strip_prefix("description:") {
+            let value = value.trim();
+            if matches!(value, ">" | "|" | ">-" | "|-" | ">+" | "|+") {
+                collecting_description = true;
+            } else {
+                description_parts.push(
+                    value
+                        .trim_matches('"')
+                        .trim_matches('\'')
+                        .to_string(),
+                );
+                collecting_description = false;
+            }
+        } else if collecting_description && (line.starts_with(' ') || line.starts_with('\t')) {
+            description_parts.push(trimmed.to_string());
+        } else if collecting_description {
+            collecting_description = false;
+        }
+    }
+    (name, description_parts.join(" ").trim().to_string())
+}
+
+fn parse_skill_file(text: &str) -> (String, String, String) {
+    let Some((frontmatter, body)) = split_frontmatter(text) else {
         let description = text.lines().next().unwrap_or("").trim().to_string();
         return (String::new(), description, text.to_string());
-    }
-    let mut name = String::new();
-    let mut description = String::new();
-    let mut body = String::new();
-    let mut in_frontmatter = true;
-    for line in lines {
-        if in_frontmatter && line.trim() == "---" {
-            in_frontmatter = false;
-            continue;
-        }
-        if in_frontmatter {
-            let trimmed = line.trim();
-            if let Some(value) = trimmed.strip_prefix("name:") {
-                name = value.trim().trim_matches('"').to_string();
-            } else if let Some(value) = trimmed.strip_prefix("description:") {
-                description = value.trim().trim_matches('"').to_string();
-            }
-        } else {
-            body.push_str(line);
-            body.push('\n');
+    };
+
+    match serde_yaml::from_str::<SkillFrontmatter>(frontmatter) {
+        Ok(fm) => (
+            fm.name.unwrap_or_default().trim().to_string(),
+            fm.description.unwrap_or_default().trim().to_string(),
+            body.to_string(),
+        ),
+        Err(e) => {
+            // A malformed skill must not take down discovery or the agent.
+            tracing::warn!("invalid SKILL.md frontmatter: {e}");
+            let (name, description) = parse_frontmatter_fallback(frontmatter);
+            (name, description, body.to_string())
         }
     }
-    (name, description, body)
 }
 
 fn walk_skills(dir: &Path, depth: usize, out: &mut Vec<SkillDescriptor>) {
@@ -301,4 +360,83 @@ pub async fn search_learned_skills(
     }
     skills_list.truncate(limit);
     Ok(skills_list)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_folded_and_literal_descriptions() {
+        let folded = "---\nname: demo\ndescription: >\n  line one\n  line two\n---\n# Body\n";
+        let (name, description, body) = parse_skill_file(folded);
+        assert_eq!(name, "demo");
+        assert_eq!(description, "line one line two");
+        assert!(body.contains("# Body"));
+
+        let literal = "---\nname: demo\ndescription: |\n  line one\n  line two\n---\nBody";
+        let (_, description, _) = parse_skill_file(literal);
+        assert_eq!(description, "line one\nline two");
+    }
+
+    #[test]
+    fn parses_plain_and_quoted_scalars() {
+        let plain = "---\nname: demo\ndescription: A plain description\n---\nBody";
+        let (name, description, _) = parse_skill_file(plain);
+        assert_eq!(name, "demo");
+        assert_eq!(description, "A plain description");
+
+        let quoted = "---\nname: \"demo\"\ndescription: 'A quoted: description'\n---\nBody";
+        let (name, description, _) = parse_skill_file(quoted);
+        assert_eq!(name, "demo");
+        assert_eq!(description, "A quoted: description");
+    }
+
+    #[test]
+    fn missing_frontmatter_falls_back_to_first_line() {
+        let (name, description, body) = parse_skill_file("# Just a heading\nBody");
+        assert!(name.is_empty());
+        assert_eq!(description, "# Just a heading");
+        assert_eq!(body, "# Just a heading\nBody");
+    }
+
+    #[test]
+    fn vendored_hyperframes_skill_has_full_description() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join(".agents/skills/hyperframes/SKILL.md");
+        let text = std::fs::read_to_string(&path).expect("read hyperframes SKILL.md");
+        let (name, description, _) = parse_skill_file(&text);
+        assert_eq!(name, "hyperframes");
+        assert!(description.starts_with("Mandatory entry point"));
+        assert!(
+            description.len() > 500,
+            "folded description was truncated to {} chars",
+            description.len()
+        );
+    }
+
+    #[test]
+    fn every_vendored_skill_has_a_name_and_description() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(".agents/skills");
+        let mut checked = 0;
+        for entry in std::fs::read_dir(&root).expect("read .agents/skills") {
+            let path = entry.expect("skill entry").path().join("SKILL.md");
+            if !path.is_file() {
+                continue;
+            }
+            let text = std::fs::read_to_string(&path).expect("read SKILL.md");
+            let (name, description, _) = parse_skill_file(&text);
+            assert!(!name.is_empty(), "{} has no name", path.display());
+            assert!(
+                !description.is_empty(),
+                "{} has no description",
+                path.display()
+            );
+            checked += 1;
+        }
+        assert!(
+            checked >= 20,
+            "expected at least 20 vendored skills, found {checked}"
+        );
+    }
 }
