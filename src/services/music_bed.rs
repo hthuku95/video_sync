@@ -113,27 +113,32 @@ pub fn add_background_music_impl(
     // Sidechain-duck the music under the existing narration, then normalize
     // the final mix. This is the "voiceover carve" the media docs ask for:
     // the narration is the sidechain, so the bed dips only while speech plays.
+    // `fade` is the video filter; audio must use `afade`. `aloop` with the
+    // default size loops the whole input, and `atrim` bounds it to the video.
+    let fade_in_filter = if fade_in > 0.0 {
+        format!(",afade=t=in:st=0:d={fade_in}")
+    } else {
+        String::new()
+    };
+    let fade_out_start = (dur - fade_out).max(0.0);
+    let fade_out_filter = if fade_out > 0.0 {
+        format!(",afade=t=out:st={fade_out_start}:d={fade_out}")
+    } else {
+        String::new()
+    };
     let music_chain = if music_dur > 0.0 && music_dur < dur {
         format!(
-            "[1:a]aloop=loop=-1:size=2^{}/{}:fade=t=in:st=0:d={}:fade=t=out:st={}:d={},volume={}[m]",
-            16,
-            music_dur,
-            fade_in,
-            (dur - fade_out).max(0.0),
-            fade_out,
+            "[1:a]aloop=loop=-1,atrim=0:{dur}{fade_in_filter}{fade_out_filter},volume={}[m]",
             volume as f64
         )
     } else {
         format!(
-            "[1:a]atrim=0:{dur}:fade=t=in:st=0:d={fi}:fade=t=out:st={fo}:d={fo},volume={vol}[m]",
-            dur = dur,
-            fi = fade_in,
-            fo = (dur - fade_out).max(0.0),
-            vol = volume as f64
+            "[1:a]atrim=0:{dur}{fade_in_filter}{fade_out_filter},volume={}[m]",
+            volume as f64
         )
     };
     let filter = format!(
-        "{music_chain};[0:a]asplit=2[voice][sc];[m][sc]sidechaincompress=threshold=0.03:ratio=8:attack=20:release=400:makeup=1[ducked];[voice][ducked]amix=inputs=2:duration=first:dropout_transition=2:weights=1 1,loudnorm=I=-16:TP=-1.5:LRA=11[aout]"
+        "{music_chain};[0:a]asplit=2[voice][sc];[m][sc]sidechaincompress=threshold=0.03:ratio=8:attack=20:release=400:makeup=1[ducked];[voice][ducked]amix=inputs=2:duration=first:dropout_transition=2:weights='1 1',loudnorm=I=-16:TP=-1.5:LRA=11[aout]"
     );
 
     command
