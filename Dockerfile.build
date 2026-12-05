@@ -67,6 +67,10 @@ RUN mkdir -p /app \
 COPY --from=builder /app/target/release/video_editor /usr/local/bin/video_editor
 COPY src/kokoro_server.py /app/kokoro_server.py
 COPY entrypoint.sh /entrypoint.sh
+# Local CC-BY music beds are the last fallback of the music chain. Without
+# this COPY the runtime fails with "No such file or directory" when every
+# generative/catalog provider is unavailable.
+COPY music_library /app/music_library
 RUN chmod +x /entrypoint.sh && mkdir -p /app/outputs /app/uploads /app/downloads
 WORKDIR /app
 EXPOSE 3000
