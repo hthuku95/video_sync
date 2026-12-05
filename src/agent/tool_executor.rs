@@ -392,8 +392,8 @@ fn hf_timeline_id(html: &str) -> Option<String> {
 
 fn hf_resolution_dims(resolution: Option<&str>) -> (&'static str, &'static str) {
     match resolution.unwrap_or("").to_ascii_lowercase().as_str() {
-        "portrait" => ("1080", "1920"),
-        "square" => ("1080", "1080"),
+        "portrait" | "vertical" | "9:16" | "1080x1920" => ("1080", "1920"),
+        "square" | "1:1" | "1080x1080" => ("1080", "1080"),
         _ => ("1920", "1080"),
     }
 }
@@ -800,11 +800,7 @@ fn assemble_composition(comp: &Value, wid: Option<uuid::Uuid>) -> Result<String,
 /// from a hard-coded style in the model's HTML. Enforce the requested
 /// destination so a social video cannot render as a 1280x240 banner.
 fn enforce_canvas(html: &str, resolution: Option<&str>) -> String {
-    let (width, height) = match resolution.unwrap_or("").to_ascii_lowercase().as_str() {
-        "portrait" => ("1080", "1920"),
-        "square" => ("1080", "1080"),
-        _ => ("1920", "1080"),
-    };
+    let (width, height) = hf_resolution_dims(resolution);
     let mut out = html.to_string();
     let lower = out.to_ascii_lowercase();
     if let Some(pos) = lower.find("data-composition-id") {
@@ -812,13 +808,21 @@ fn enforce_canvas(html: &str, resolution: Option<&str>) -> String {
         if let Some(end_rel) = out[pos..].find('>') {
             let end = pos + end_rel;
             let tag = out[start..=end].to_string();
-            if !tag.contains("data-width") {
-                let fixed = tag.replace(
-                    '>',
-                    &format!(" data-width=\"{width}\" data-height=\"{height}\">"),
-                );
-                out.replace_range(start..=end, &fixed);
+            // The requested destination wins over a model-chosen root size.
+            let mut fixed = tag;
+            if let Ok(re) = regex::Regex::new(r#"data-width\s*=\s*"[^"]*""#) {
+                fixed = re.replace(&fixed, format!("data-width=\"{width}\"")).to_string();
             }
+            if let Ok(re) = regex::Regex::new(r#"data-height\s*=\s*"[^"]*""#) {
+                fixed = re.replace(&fixed, format!("data-height=\"{height}\"")).to_string();
+            }
+            if !fixed.contains("data-width") {
+                fixed = fixed.replace('>', &format!(" data-width=\"{width}\">"));
+            }
+            if !fixed.contains("data-height") {
+                fixed = fixed.replace('>', &format!(" data-height=\"{height}\">"));
+            }
+            out.replace_range(start..=end, &fixed);
         }
     }
     out
@@ -1481,6 +1485,51 @@ async fn hf_rewrite_capture_urls(html: String, ctx: &ToolExecutionContext) -> St
         }
     }
     out
+}
+
+/// True when the current workflow renders a landing-page sample.
+async fn workflow_is_landing_page(ctx: &ToolExecutionContext) -> bool {
+    let Some(wid) = ctx.workflow_id else {
+        return false;
+    };
+    let row: Option<(Option<String>, Option<String>)> = sqlx::query_as(
+        "SELECT metadata->>'service_slug', metadata->>'service_type' \
+         FROM app_workflows WHERE id = $1",
+    )
+    .bind(wid)
+    .fetch_optional(&ctx.app_state.db_pool)
+    .await
+    .ok()
+    .flatten();
+    let Some((slug, stype)) = row else {
+        return false;
+    };
+    let normalized = slug
+        .as_deref()
+        .filter(|s| !s.is_empty())
+        .or(stype.as_deref())
+        .unwrap_or("");
+    !normalized.is_empty()
+        && crate::services::agentic_service_pipeline::ServiceType::from_normalized(normalized)
+            == crate::services::agentic_service_pipeline::ServiceType::LandingPage
+}
+
+/// Landing pages are website/product promos: force landscape even when the
+/// model copies a 9:16 instruction from another service or omits the format.
+async fn effective_render_resolution<'a>(
+    requested: Option<&'a str>,
+    ctx: &ToolExecutionContext,
+) -> Option<&'a str> {
+    if workflow_is_landing_page(ctx).await {
+        let portrait = match requested.map(|r| r.to_ascii_lowercase()) {
+            None => true,
+            Some(r) => matches!(r.as_str(), "portrait" | "vertical" | "9:16" | "1080x1920"),
+        };
+        if portrait {
+            return Some("landscape");
+        }
+    }
+    requested
 }
 
 /// True when a composition references the given hex color (3- or 6-digit form).
@@ -25116,7 +25165,11 @@ async fn execute_hyperframes_render_with_state_claude(
     }
     // Repair only the framework plumbing; ALL visuals stay model-authored.
     let html = normalize_hyperframes_html(html, ctx.workflow_id);
-    let resolution = args.get("resolution").and_then(|v| v.as_str());
+    let resolution = effective_render_resolution(
+        args.get("resolution").and_then(|v| v.as_str()),
+        ctx,
+    )
+    .await;
     let html = enforce_canvas(&html, resolution);
     // Deterministic + seek-safe: replace wall-clock randomness and ensure the
     // GSAP/Three runtime is present before the CLI check sees the document.
@@ -25334,7 +25387,11 @@ async fn execute_hyperframes_render_with_state_gemini(
     }
     // Repair only the framework plumbing; ALL visuals stay model-authored.
     let html = normalize_hyperframes_html(html, ctx.workflow_id);
-    let resolution = args.get("resolution").and_then(|v| v.as_str());
+    let resolution = effective_render_resolution(
+        args.get("resolution").and_then(|v| v.as_str()),
+        ctx,
+    )
+    .await;
     let html = enforce_canvas(&html, resolution);
     // Deterministic + seek-safe: replace wall-clock randomness and ensure the
     // GSAP/Three runtime is present before the CLI check sees the document.

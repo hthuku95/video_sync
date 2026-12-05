@@ -1390,7 +1390,8 @@ Do NOT use `hyperframes_catalog` or `hyperframes_add_block` for this service —
 ## MANDATORY TOOL SEQUENCE (NARRATION-FIRST — DO NOT SKIP OR REORDER)
 1. generate_video_script(topic, duration, style, tone) — plan {scene_count} scenes (20-25s each), one narration line per scene (1-3 sentences). Target 70-85% speech coverage. Each scene names 2-3 HyperFrames features from: VFX shaders, Slug typography, d3 charts, GSAP, Lottie, audio-reactive motion, masks, CSS parallax. At least 3 distinct features across the video.
 2. generate_narration(lines=[...], voice="Emma", output_file="{output_dir}/narration.mp3", gap_seconds=0.35) — synthesize audio + get SCENE_TIMELINE_JSON. Call ONCE. If it errors, fix args and retry once. Do NOT fall back to per-line TTS. SELF-CHECK: speech coverage ≥ 0.6 (target 0.70-0.85). If lower, rewrite lines denser and re-run.
-3. Render ONE hyperframes_render(html, resolution) from the timeline:
+3. Render ONE hyperframes_render(html, resolution="landscape") from the timeline:
+   - **Format: 1920x1080 landscape.** This is a website/product promo, not a vertical short. Do not use portrait/9:16.
    - Use a real capture URL from STEP 0.5 in an `<img>` or CSS background. If the gate says "no site capture is on record", call hyperframes_capture first.
    - ONE root: the element carrying `data-composition-id` MUST also carry `data-width`, `data-height`, and `data-duration` = total audio duration. Scenes are direct children of that root. NEVER put `data-composition-id` on a scene — the renderer then treats that scene as the whole composition and truncates the video.
    - Text elements must NOT carry `class="clip"` (that class is `position:absolute;inset:0`, which stacks the headline and body on top of each other and clips them). Put headline + body inside one centered `.content-layer`, max-width 85vw, on a subtle palette-tinted glass card over the capture.
