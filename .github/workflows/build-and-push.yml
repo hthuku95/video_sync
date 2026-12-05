@@ -57,12 +57,26 @@ jobs:
           cache-from: type=gha
           cache-to: type=gha,mode=max
 
-      - name: Trigger Render deploy
+      - name: Trigger Render deploys
         if: success()
         run: |
-          # The previous service id was deleted — pushes silently 404'd and
-          # production kept running old commits. Deploy the live API instead.
-          curl -X POST "https://api.render.com/v1/services/srv-dbpp0g1srm7s738cv6n0/deploys" \
-            -H "Authorization: Bearer $RENDER_API_KEY" || true
+          set -euo pipefail
+          # Deploy every service that runs this image. Keep this list in sync
+          # with the Render services: a service missing here silently stays on
+          # old code (vs-edu-worker sat 9 commits behind until Dec 5 2026).
+          # The RENDER_API_KEY secret must have access to all three services.
+          for entry in \
+            "vs-api-pro:srv-dbpp0g1srm7s738cv6n0" \
+            "vs-worker-1:srv-dbppkmifngtc7382uq3g" \
+            "vs-edu-worker:srv-dbrk9jutlv9c738p5bqg"
+          do
+            name="${entry%%:*}"
+            id="${entry##*:}"
+            echo "Triggering deploy for ${name} (${id})"
+            curl --fail-with-body -sS -X POST \
+              "https://api.render.com/v1/services/${id}/deploys" \
+              -H "Authorization: Bearer ${RENDER_API_KEY}"
+            echo
+          done
         env:
           RENDER_API_KEY: ${{ secrets.RENDER_API_KEY }}
