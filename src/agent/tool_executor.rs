@@ -13030,14 +13030,16 @@ async fn generate_music_with_client(
     output_file: &str,
     ctx: &ToolExecutionContext,
 ) -> String {
-    let Some(ref client) = ctx.app_state.elevenlabs_client else {
-        return "❌ ELEVEN_LABS_API_KEY not set — video saved without music".to_string();
-    };
-    let duration_ms = (duration_seconds * 1000.0) as u32;
-    match client.compose_music(prompt, duration_ms).await {
-        Ok(bytes) => {
+    match crate::services::music_provider::generate_music_chain(
+        &ctx.app_state,
+        prompt,
+        duration_seconds,
+    )
+    .await
+    {
+        Ok(asset) => {
             let output_file = ensure_outputs_directory(output_file);
-            if let Err(e) = tokio::fs::write(&output_file, &bytes).await {
+            if let Err(e) = tokio::fs::write(&output_file, &asset.bytes).await {
                 return format!("❌ Failed to save music file: {e}");
             }
             let cloud = crate::cloud_storage::upload_local_file_to_cloud(
@@ -13050,14 +13052,19 @@ async fn generate_music_with_client(
             )
             .await
             .ok();
+            let attribution = asset.attribution.clone().unwrap_or_default();
             match cloud {
                 Some(url) => format!(
-                    "✅ Generated music using Eleven Music and saved to: {output_file}\n📤 Cloud URL: {url}"
+                    "✅ Generated music via {} and saved to: {output_file}\nProvider: {}\n📤 Cloud URL: {url}\nAttribution: {attribution}",
+                    asset.provider, asset.provider
                 ),
-                None => format!("✅ Generated music using Eleven Music and saved to: {output_file}"),
+                None => format!(
+                    "✅ Generated music via {} and saved to: {output_file}\nProvider: {}\nAttribution: {attribution}",
+                    asset.provider, asset.provider
+                ),
             }
         }
-        Err(e) => format!("❌ Failed to generate music (ElevenLabs API error): {e}"),
+        Err(e) => format!("❌ No music provider produced audio: {e}"),
     }
 }
 

@@ -14,6 +14,7 @@ pub mod generated_artifacts;
 pub mod media_review;
 pub mod monetization;
 pub mod music_bed;
+pub mod music_provider;
 pub mod output_video;
 pub mod pipeline_worker;
 pub mod redis_pubsub;
