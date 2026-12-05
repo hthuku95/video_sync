@@ -1572,6 +1572,41 @@ async fn landing_page_media_gate(html: &str, ctx: &ToolExecutionContext) -> Opti
                 .to_string(),
         );
     }
+
+    // T4: the real page's typography is part of its identity. When the capture
+    // recorded brand families, require at least one of them in the composition
+    // instead of a default Inter/system face.
+    let capture_fonts: Vec<String> = capture_manifest
+        .as_deref()
+        .and_then(|c| serde_json::from_str::<serde_json::Value>(c).ok())
+        .and_then(|v| v.get("fonts").and_then(|f| f.as_array()).cloned())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|f| {
+                    f.get("family")
+                        .and_then(|v| v.as_str())
+                        .map(str::to_string)
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    if !capture_fonts.is_empty() {
+        let html_lower = html.to_ascii_lowercase();
+        let uses_captured_font = capture_fonts.iter().any(|family| {
+            let family = family
+                .trim()
+                .trim_matches('"')
+                .trim_matches('\'')
+                .to_ascii_lowercase();
+            !family.is_empty() && html_lower.contains(&family)
+        });
+        if !uses_captured_font {
+            return Some(format!(
+                "❌ hyperframes_render REJECTED: use the site's captured font family (one of: {}). Declare it in a font-family rule instead of falling back to Inter/system fonts.",
+                capture_fonts.join(", ")
+            ));
+        }
+    }
     None
 }
 
@@ -2703,11 +2738,79 @@ async fn execute_skill_tool(
                     if uploaded == 0 {
                         out.push_str("- (no assets uploaded — use Pexels media tools and the site's palette instead)\n");
                     }
+
+                    // The capture already extracts the page's real typography
+                    // tokens. Surface them so the composition uses the brand's
+                    // families instead of default Inter/system faces, and save
+                    // them so the render gate can enforce it.
+                    let fonts: Vec<serde_json::Value> = value
+                        .get("result")
+                        .and_then(|r| r.get("fontsDetailed"))
+                        .and_then(|v| v.as_array())
+                        .map(|arr| {
+                            arr.iter()
+                                .filter_map(|font| {
+                                    let family = font.get("family")?.as_str()?.trim();
+                                    if family.is_empty() {
+                                        return None;
+                                    }
+                                    Some(serde_json::json!({
+                                        "family": family,
+                                        "weights": font
+                                            .get("weights")
+                                            .cloned()
+                                            .unwrap_or_else(|| serde_json::json!([])),
+                                        "variable": font
+                                            .get("variable")
+                                            .and_then(|v| v.as_bool())
+                                            .unwrap_or(false),
+                                        "weight_range": font.get("weightRange").cloned(),
+                                    }))
+                                })
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    if !fonts.is_empty() {
+                        out.push_str("\nSite fonts (from the real page — use these exact families, not generic fallbacks):\n");
+                        for font in &fonts {
+                            let family = font.get("family").and_then(|v| v.as_str()).unwrap_or("");
+                            let weights = font
+                                .get("weights")
+                                .and_then(|v| v.as_array())
+                                .map(|arr| {
+                                    arr.iter()
+                                        .filter_map(|w| w.as_u64())
+                                        .map(|w| w.to_string())
+                                        .collect::<Vec<_>>()
+                                        .join(", ")
+                                })
+                                .unwrap_or_default();
+                            let variable = font
+                                .get("variable")
+                                .and_then(|v| v.as_bool())
+                                .unwrap_or(false);
+                            if variable {
+                                out.push_str(&format!(
+                                    "- \"{family}\" (variable{})\n",
+                                    if weights.is_empty() {
+                                        String::new()
+                                    } else {
+                                        format!(", weights {weights}")
+                                    }
+                                ));
+                            } else {
+                                out.push_str(&format!("- \"{family}\" (weights {weights})\n"));
+                            }
+                        }
+                        out.push_str("Declare `font-family: \"<family>\"` in the composition; do not substitute Inter/system fonts.\n");
+                    }
+
                     if let Some(wid) = ctx.workflow_id {
-                        if !cloud_urls.is_empty() {
+                        if !cloud_urls.is_empty() || !fonts.is_empty() {
                             let payload = serde_json::json!({
                                 "urls": cloud_urls,
                                 "source_url": url,
+                                "fonts": fonts,
                             });
                             let _ = crate::services::workflow_artifact::WorkflowArtifact::save(
                                 &ctx.app_state.db_pool,
