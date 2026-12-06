@@ -7,6 +7,7 @@ from `Dockerfile` as a private service instead.
 
 from __future__ import annotations
 
+import json
 import os
 import secrets
 
@@ -44,11 +45,34 @@ def profile(
 ) -> dict:
     _check_token(x_api_key)
     try:
-        return extract_site_profile_core(
+        result = extract_site_profile_core(
             body.url,
             max_pages=body.max_pages,
             force=body.force,
         )
+        profile = result.get("profile") or {}
+        print(
+            "[scrapegraph] "
+            + json.dumps(
+                {
+                    "url": result.get("url"),
+                    "pages": result.get("pages"),
+                    "site_name": profile.get("site_name"),
+                    "tagline": profile.get("tagline"),
+                    "features": [
+                        f.get("name") for f in profile.get("features", [])
+                    ],
+                    "pricing": profile.get("pricing"),
+                    "cta": profile.get("cta"),
+                    "warnings": profile.get("warnings"),
+                    "fallback": result.get("fallback"),
+                    "elapsed_ms": result.get("elapsed_ms"),
+                },
+                ensure_ascii=False,
+            ),
+            flush=True,
+        )
+        return result
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except Exception as exc:  # noqa: BLE001 - expose a bounded service error
