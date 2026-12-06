@@ -17,6 +17,8 @@ def test_skips_assets_locales_and_account_pages():
     assert discovery.is_page_path("/pricing") is True
     assert discovery.is_page_path("/blog/post") is True
     assert discovery.is_page_path("/fr/pricing") is False
+    assert discovery.is_page_path("/en/docs") is False
+    assert discovery.is_page_path("/design") is True
     assert discovery.is_page_path("/images/hero.png") is False
     assert discovery.is_page_path("/login") is False
     assert discovery.is_page_path("/privacy") is False

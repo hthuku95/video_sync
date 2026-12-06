@@ -7,6 +7,7 @@ import logging
 import os
 import time
 from typing import Any
+from urllib.parse import urljoin, urlparse, urlunparse
 
 from scrapegraphai.graphs import SmartScraperGraph, SmartScraperMultiLiteGraph
 from scrapegraphai.nodes import graph_iterator_node
@@ -37,8 +38,39 @@ def _coerce_profile(result: Any) -> dict:
     raise ValueError(f"unexpected graph result type: {type(result).__name__}")
 
 
-def _normalize_profile(profile: dict, pages: list[str], warnings: list[str]) -> dict:
+def _absolute_source(value: str, base: str) -> str:
+    """Turn a page-relative citation into an absolute, fragment-free URL."""
+    value = (value or "").strip()
+    if not value:
+        return ""
+    if value.startswith(("http://", "https://")):
+        absolute = value
+    elif value.startswith(("/", "#", "?")):
+        absolute = urljoin(base, value)
+    else:
+        return ""
+    parsed = urlparse(absolute)
+    if parsed.scheme not in {"http", "https"}:
+        return ""
+    return urlunparse((parsed.scheme, parsed.netloc, parsed.path, "", "", ""))
+
+
+def _normalize_profile(
+    profile: dict,
+    pages: list[str],
+    warnings: list[str],
+    base: str,
+) -> dict:
     validated = SiteProfile.model_validate(profile).model_dump()
+    for feature in validated.get("features", []):
+        feature["source_url"] = _absolute_source(feature.get("source_url", ""), base)
+    for plan in validated.get("pricing", []):
+        plan["source_url"] = _absolute_source(plan.get("source_url", ""), base)
+    for claim in validated.get("social_proof", []):
+        claim["source_url"] = _absolute_source(claim.get("source_url", ""), base)
+    cta = validated.get("cta") or {}
+    cta["url"] = _absolute_source(cta.get("url", ""), base)
+    validated["cta"] = cta
     validated["source_urls"] = pages
     existing = validated.get("warnings") or []
     validated["warnings"] = list(dict.fromkeys([*warnings, *existing]))
@@ -103,7 +135,7 @@ def extract_site_profile_core(
             warnings.append("fell back to homepage-only JSON extraction")
 
     profile_dict = _coerce_profile(result)
-    profile = _normalize_profile(profile_dict, pages, warnings)
+    profile = _normalize_profile(profile_dict, pages, warnings, base)
 
     elapsed_ms = round((time.monotonic() - started) * 1000)
     return {

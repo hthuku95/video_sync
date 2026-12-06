@@ -117,6 +117,9 @@ SKIP_EXTENSIONS = (
 )
 
 LOCALE_PREFIXES = (
+    "/en",
+    "/en-us",
+    "/en-gb",
     "/de",
     "/fr",
     "/es",
