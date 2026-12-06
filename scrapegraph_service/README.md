@@ -1,8 +1,13 @@
 # VideoSync ScrapeGraph service
 
 A small wrapper around ScrapeGraphAI that produces a factual `SiteProfile` for
-a prospect website. It is designed to be deployed as a **Render Workflow**
-(serverless per-run) and called from the Rust app.
+a prospect website. It is designed to be called from the Rust app.
+
+**Current deployment:** the Render Workflow build failed because Render's
+native Python build cannot install Chromium's OS packages. The service is
+deployed as the Docker **private service** `videosync-scrapegraph`
+(`srv-dcahrfdg1s2s73b63i5g`, Frankfurt, `2c-4g`), reachable at
+`http://videosync-scrapegraph:10000`.
 
 The upstream library is MIT licensed and cloned for audit at
 `VideoSyncIntegrations/scrapegraph-ai`; this service pins the PyPI package and

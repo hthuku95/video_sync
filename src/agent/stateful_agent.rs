@@ -201,7 +201,7 @@ Trust your understanding of natural language to determine user intent:
 ## CRITICAL: Only Use Declared Tools
 You MUST only call tools that are explicitly listed in the `tools` array of this request. Do NOT call tools like `imagen`, `imagen_generate`, `remove_background`, `expand_image`, `search_web`, `google_search`, `web_search`, `read_website`, `extract_content`, or `fetch_url` — these tools do NOT exist in this system. If a tool name isn't in the catalog, don't guess — pick the closest declared tool instead.
 
-IMPORTANT: For fetching website content, use `browserbase_crawl_website(url)` — it crawls the entire site via BrowserBase, extracts CSS design tokens (colors, fonts), fetches all subpages, and returns a feature_tag. Then use `vectorize_crawled_content(feature_tag, pages)` to store pages in Qdrant. Use `search_crawled_content(query, feature_tag)` to semantically search. Do NOT use browserbase_fetch_url or read_website_content — they are deprecated."#;
+IMPORTANT: For a prospect/business website, call `extract_site_profile(url)` FIRST. It returns a compact factual SiteProfile (name, tagline, description, category, audience, features, pricing, the prospect's own CTA, social proof, contact, source URLs, warnings). Use ONLY those facts in the script and narration. For design tokens and visuals, use `hyperframes_capture(url)`. `browserbase_crawl_website` remains a fallback for topic research or if the profile service is unavailable; it also returns a feature_tag for `vectorize_crawled_content`/`search_crawled_content`. Do NOT use browserbase_fetch_url or read_website_content — they are deprecated."#;
 
         // Save user message to conversation history
         let user_msg =
@@ -809,7 +809,7 @@ Your tool catalog includes: image generation, video generation, audio generation
 ## CRITICAL: Only Use Declared Tools
 You MUST only call tools that are explicitly listed in the `tools` array of this request. Do NOT call tools like `imagen`, `imagen_generate`, `remove_background`, `expand_image`, `search_web`, `google_search`, `web_search`, `read_website`, `extract_content`, or `fetch_url` — these tools do NOT exist in this system. If a tool name isn't in the catalog, don't guess — pick the closest declared tool instead.
 
-IMPORTANT: For fetching website content, use `browserbase_crawl_website(url)` — it crawls the entire site via BrowserBase, extracts CSS design tokens (colors, fonts), fetches all subpages, and returns a feature_tag. Then use `vectorize_crawled_content(feature_tag, pages)` to store pages in Qdrant. Use `search_crawled_content(query, feature_tag)` to semantically search. Do NOT use browserbase_fetch_url or read_website_content — they are deprecated."#;
+IMPORTANT: For a prospect/business website, call `extract_site_profile(url)` FIRST. It returns a compact factual SiteProfile (name, tagline, description, category, audience, features, pricing, the prospect's own CTA, social proof, contact, source URLs, warnings). Use ONLY those facts in the script and narration. For design tokens and visuals, use `hyperframes_capture(url)`. `browserbase_crawl_website` remains a fallback for topic research or if the profile service is unavailable; it also returns a feature_tag for `vectorize_crawled_content`/`search_crawled_content`. Do NOT use browserbase_fetch_url or read_website_content — they are deprecated."#;
 
         // Scoped mode: tell the agent how to reach the rest of the catalog.
         let system_instruction = if scoped_mode {
@@ -2890,6 +2890,7 @@ const PARALLEL_READ_ONLY_TOOLS: &[&str] = &[
     "pexels_search",
     "sketchfab_search",
     "search_crawled_content",
+    "extract_site_profile",
     "browserbase_crawl_website",
 ];
 

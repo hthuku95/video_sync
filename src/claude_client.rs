@@ -1628,6 +1628,31 @@ impl ClaudeClient {
                 },
             },
             ClaudeTool {
+                name: "extract_site_profile".to_string(),
+                description: "Extract a factual SiteProfile for the prospect website via the ScrapeGraphAI private service. Returns the site name, tagline, description, category, audience, features, pricing, the prospect's own CTA, social proof, contact channels, source URLs and warnings. Call this FIRST for landing-page/site samples; use only the returned facts in the script. If it fails, fall back to browserbase_crawl_website.".to_string(),
+                input_schema: InputSchema {
+                    schema_type: "object".to_string(),
+                    properties: HashMap::from([
+                        ("url".to_string(), PropertyDefinition {
+                            prop_type: "string".to_string(),
+                            description: "The prospect website URL (e.g. 'https://stripe.com')".to_string(),
+                            items: None,
+                        }),
+                        ("max_pages".to_string(), PropertyDefinition {
+                            prop_type: "number".to_string(),
+                            description: "Maximum priority pages to read (1-20, default: 12).".to_string(),
+                            items: None,
+                        }),
+                        ("force".to_string(), PropertyDefinition {
+                            prop_type: "boolean".to_string(),
+                            description: "Bypass any future cache (default: false).".to_string(),
+                            items: None,
+                        }),
+                    ]),
+                    required: vec!["url".to_string()],
+                },
+            },
+            ClaudeTool {
                 name: "vectorize_crawled_content".to_string(),
                 description: "Store crawled website pages in Qdrant vector database for semantic search. Takes the feature_tag and pages array returned by browserbase_crawl_website, embeds each page with Gemini Embedding 2. After this, use search_crawled_content to find information across all pages.".to_string(),
                 input_schema: InputSchema {

@@ -20,6 +20,7 @@ pub mod music_provider;
 pub mod output_video;
 pub mod pipeline_worker;
 pub mod redis_pubsub;
+pub mod scrapegraph_client;
 pub mod service_flags;
 pub mod skills;
 pub mod skill_registry;

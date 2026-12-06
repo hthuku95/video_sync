@@ -4886,84 +4886,11 @@ pub(crate) async fn create_prospect_sample_pack_core(
         extra["reference_image_url"] = json!(hero);
     }
 
-    // For landing_page: deep-crawl the website via BrowserBase so the LLM agent gets CSS tokens, all pages, and full content
-    // Full pre-crawl kept for quality: the agent gets the site's design tokens
-    // and content in its initial context, in addition to its own Step 0 crawl.
-    // Set SAMPLE_PRECRAWL=0 only if a fast, lower-quality batch is explicitly
-    // wanted.
-    let precrawl_enabled = std::env::var("SAMPLE_PRECRAWL")
-        .map(|v| !(v == "0" || v.eq_ignore_ascii_case("false")))
-        .unwrap_or(true);
-    let mut scraped_site = None;
-    if precrawl_enabled && matches!(service.as_str(), "landing_page") && has_product_url {
-        match crate::browserbase_client::crawl_website(&source_url).await {
-            Ok(crawl) => {
-                let mut ctx = String::new();
-                ctx.push_str(&format!("## Website Crawl: {}\n\n", source_url));
-                if !crawl.css_info.is_empty() {
-                    ctx.push_str(&format!("### Design Tokens\n{}\n\n", crawl.css_info));
-                }
-                // Dedupe pages (locale variants of the same page carry identical
-                // content — the Monica crawl embedded the same page 6x in three
-                // languages, bloating the workflow JSONB into OOM territory on the
-                // 512MB free tier). Dedupe by URL path, then cap the payload.
-                let mut seen_paths: std::collections::HashSet<String> =
-                    std::collections::HashSet::new();
-                let mut pages_lines = Vec::new();
-                for p in &crawl.pages {
-                    let path_only = p
-                        .url
-                        .split("://")
-                        .nth(1)
-                        .unwrap_or(&p.url)
-                        .split('?')
-                        .next()
-                        .unwrap_or("")
-                        .trim_end_matches('/')
-                        .split('#')
-                        .next()
-                        .unwrap_or("")
-                        .to_string();
-                    if !seen_paths.insert(path_only) {
-                        continue;
-                    }
-                    pages_lines.push(format!("- {} ({})", p.title, p.url));
-                }
-                ctx.push_str(&format!("### Pages ({})\n", pages_lines.len()));
-                for line in &pages_lines {
-                    ctx.push_str(line);
-                    ctx.push('\n');
-                }
-                ctx.push_str("\n### Full Content\n");
-                // Cap the combined crawl content — the LLM reads the first N KB and
-                // that is where the signal is; the tail is locale duplicates.
-                let crawl_cap: usize = std::env::var("CRAWL_CONTEXT_MAX_CHARS")
-                    .ok()
-                    .and_then(|v| v.parse().ok())
-                    .unwrap_or(48_000);
-                let mut combined = crawl.combined_markdown.clone();
-                // Postgres JSONB rejects NUL bytes and lone surrogates in text
-                // columns (sqlx "unsupported Unicode escape sequence"). Scraped
-                // HTML/markdown can carry both; strip them before serializing.
-                combined = combined.replace('\u{0000}', "");
-                if combined.len() > crawl_cap {
-                    combined.truncate(crawl_cap);
-                    combined.push_str("\n[... crawl truncated at cap ...]");
-                }
-                // Re-check the boundary after truncation: a multi-byte char
-                // may have been split; trim to a valid UTF-8 boundary.
-                while !combined.is_char_boundary(combined.len()) && !combined.is_empty() {
-                    combined.pop();
-                }
-                ctx.push_str(&combined);
-                extra["scraped_website_content"] = json!(ctx);
-                scraped_site = Some(ctx);
-            }
-            Err(e) => {
-                tracing::warn!("Website crawl failed for {}: {e}", source_url);
-            }
-        }
-    }
+    // Landing-page facts are fetched by the agent via `extract_site_profile`
+    // (the ScrapeGraphAI private service). Do not pre-crawl with Browserbase
+    // here: billing is unreliable, and a raw 48 KB crawl bloats the workflow
+    // context. `hyperframes_capture` still provides the real visual tokens.
+    let scraped_site: Option<String> = None;
 
     let gig_type: String = if use_long_form_workflow {
         "long_form_video".to_string()
@@ -11058,7 +10985,7 @@ Bio: {lead_bio}
 Full pipeline (LLM-driven — you pick the exact order and tools):
 
 PHASE 1 — Understand the business:
-  - browserbase_crawl_website({website_url}) to crawl the full site, extract CSS design tokens, and get all page content
+  - extract_site_profile({website_url}) FIRST to get the factual prospect SiteProfile (features, pricing, own CTA); browserbase_crawl_website is the fallback
   - vectorize_crawled_content(feature_tag, pages) to store in Qdrant for semantic search
   - search_crawled_content(query="brand colors, features, product details", feature_tag) for specific info
 

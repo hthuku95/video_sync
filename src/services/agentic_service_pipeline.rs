@@ -1363,18 +1363,20 @@ Style: {style}
 ## ⚠️ CRITICAL: DO NOT USE generate_long_form_video or auto_generate_video
 These tools delegate to another agent — they will NOT produce the correct output for this Managed Campaign service, and in production they hung for 12+ hours. You MUST call the rendering tools directly yourself.
 
-## STEP 0: UNDERSTAND THE WEBSITE
-Before making anything, call `browserbase_crawl_website(url="{url}")` to crawl the full website. This fetches all subpages and extracts CSS design tokens (colors, fonts). From the response:
-1. Note the `feature_tag` and `pages` fields — you'll need both
-2. Call `vectorize_crawled_content(feature_tag="<the tag>", pages=<the pages array>)` to store all pages in Qdrant
-3. Use `search_crawled_content(query="brand colors, fonts, and design style", feature_tag="<the tag>")` for design details
-4. Use `search_crawled_content(query="features, pricing, and product details", feature_tag="<the tag>")` for product info
+## STEP 0: UNDERSTAND THE PROSPECT — FACTUALITY CONTRACT
+Before making anything, call `extract_site_profile(url="{url}")` FIRST. It returns a compact SiteProfile with the prospect's name, tagline, description, category, audience, features, pricing, own CTA, social proof, contact channels, source URLs, and warnings.
 
-Use the extracted content to understand:
-- What the product/service does
-- Key features and value propositions
-- Brand colors, tone, and style
-- Call-to-action and target audience
+Use ONLY facts explicitly present in that profile:
+- The video is FOR the prospect. The subject is THEIR product, not ours.
+- Never mention VideoSync, our video service, our plans, our pricing, "starter offer", "AI-generated video", "buyer-facing sample", or any capability the prospect does not have.
+- If the profile does not contain a fact, omit it. Do not guess, invent, or fill gaps with our service.
+- End with the prospect's own CTA text/URL from the profile.
+
+If `extract_site_profile` fails, call `browserbase_crawl_website(url="{url}")` as a fallback and treat that content as the only fact source. Do not substitute our offer when either source is thin.
+
+Then use:
+- `hyperframes_capture(url="{url}")` for real screenshots and brand fonts/palette (STEP 0.5-0.7 below).
+- The profile's features/pricing/CTA to plan the story and narration.
 
 ## STEP 0.5: CAPTURE THE REAL PRODUCT VISUALS (MANDATORY)
 Call `hyperframes_capture(url="{url}")`. This returns real screenshots of the site and uploads them to the cloud. The render gate REQUIRES at least one of those exact cloud URLs inside an `<img>`, `<video>`, or CSS `background`/`background-image: url(...)`. Stock photos, Pexels images, data URIs, and text/particle-only compositions are rejected before render. Keep the capture URL list; you will paste one into the composition.
@@ -1388,7 +1390,7 @@ The capture response includes a `Brand palette` list and brand CSS variables fro
 Do NOT use `hyperframes_catalog` or `hyperframes_add_block` for this service — write the composition HTML directly from the timeline and the captured visuals.
 
 ## MANDATORY TOOL SEQUENCE (NARRATION-FIRST — DO NOT SKIP OR REORDER)
-1. generate_video_script(topic, duration, style, tone) — plan {scene_count} scenes (20-25s each), one narration line per scene (1-3 sentences). Target 70-85% speech coverage. Each scene names 2-3 HyperFrames features from: VFX shaders, Slug typography, d3 charts, GSAP, Lottie, audio-reactive motion, masks, CSS parallax. At least 3 distinct features across the video.
+1. generate_video_script(topic, duration, style, tone) — plan {scene_count} scenes (20-25s each), one narration line per scene (1-3 sentences). Pass a topic that starts with "Factual landing-page video for <prospect name>" and includes only the SiteProfile facts. Target 70-85% speech coverage. Each scene names 2-3 HyperFrames features from: VFX shaders, Slug typography, d3 charts, GSAP, Lottie, audio-reactive motion, masks, CSS parallax. At least 3 distinct features across the video.
 2. generate_narration(lines=[...], voice="Emma", output_file="{output_dir}/narration.mp3", gap_seconds=0.35) — synthesize audio + get SCENE_TIMELINE_JSON. Call ONCE. If it errors, fix args and retry once. Do NOT fall back to per-line TTS. SELF-CHECK: speech coverage ≥ 0.6 (target 0.70-0.85). If lower, rewrite lines denser and re-run.
 3. Render ONE hyperframes_render(html, resolution="landscape") from the timeline:
    - **Format: 1920x1080 landscape.** This is a website/product promo, not a vertical short. Do not use portrait/9:16.
@@ -1915,16 +1917,18 @@ Save your final video as .mp4 (landscape 16:9 recommended)"#,
         let brief = Self::truncate_brief(&input.brief, 400);
         format!(
             r#"## STEP 0: GROUND THE STORY IN THE REAL WEBSITE (do this FIRST)
-Before writing anything, call `browserbase_crawl_website(url="{url}")` to crawl the full website, then:
-1. Call `vectorize_crawled_content(feature_tag="<the response's feature_tag>", pages=<the pages array>)` to store every page in Qdrant.
-2. Call `search_crawled_content(query="what the business does, key features, value proposition", feature_tag="<tag>")` for product facts.
-3. Call `search_crawled_content(query="pricing, offers, audience, call-to-action", feature_tag="<tag>")` for commercial facts.
-4. Call `search_crawled_content(query="brand voice, tone, design style, hero copy", feature_tag="<tag>")` for voice and design language.
+Before writing anything, call `extract_site_profile(url="{url}")` FIRST for the factual SiteProfile. If that fails, call `browserbase_crawl_website(url="{url}")` as a fallback and use that content as the only fact source; do not substitute our offer.
+1. Use the SiteProfile's features, pricing, audience, and own CTA as the fact base.
+2. If you used the browserbase fallback, call `vectorize_crawled_content(feature_tag="<the response's feature_tag>", pages=<the pages array>)` and `search_crawled_content` for product/commercial facts.
+3. For brand visuals, call `hyperframes_capture(url="{url}")`.
 
 THE STORY CONTRACT:
 - The user asked for this story: "{brief}"
 - That brief is the CREATIVE CONTRACT — tell exactly the story they asked for, in the angle/framing they requested.
-- Build the story ONLY from the crawled website facts (features, pricing, audience, offers). Never invent features, numbers, or claims the site doesn't support.
+- The video is FOR the prospect. The subject is THEIR product, not ours.
+- Build the story ONLY from the profile/crawled website facts (features, pricing, audience, offers). Never invent features, numbers, or claims the site doesn't support.
+- Never mention VideoSync, our video service, our plans, pricing, starter offer, AI-generated video, or buyer-facing sample.
+- End with the prospect's own CTA from the profile.
 - Every scene must ADVANCE the story: hook (the site's strongest promise) → problem → solution (real features) → proof/results → call to action (the site's actual CTA). The visual plan for each scene must illustrate THAT scene's spoken line — the audience should understand the video with the sound off, and the narration should stand on its own with the visuals off."#,
             url = url,
             brief = brief,
@@ -2284,8 +2288,8 @@ async fn generate_execution_plan(
     // service-level "never call Blender" rule.
     let tool_hints = match service_type {
         ServiceType::Clipping => "generate_clip_compilation (downloads + extracts + captions clips), kick_post_processing happens automatically; final artifacts are clip URLs",
-        ServiceType::LandingPage => "browserbase_crawl_website (read the source site first), generate_video_script, generate_narration (audio-first timing), hyperframes_render, add_audio, review_video, submit_final_answer",
-        ServiceType::Education => "browserbase_crawl_website (research the topic from authoritative sources FIRST), vectorize_crawled_content, search_crawled_content, generate_video_script, generate_narration (audio-first timing), hyperframes_render (one per scene, full feature access), merge_videos, add_audio, review_video, submit_final_answer",
+        ServiceType::LandingPage => "extract_site_profile (factual prospect facts FIRST; browserbase_crawl_website fallback), hyperframes_capture (real visuals), generate_video_script, generate_narration (audio-first timing), hyperframes_render, add_audio, review_video, submit_final_answer",
+        ServiceType::Education => "extract_site_profile (optional source facts), browserbase_crawl_website (research the topic from authoritative sources FIRST), vectorize_crawled_content, search_crawled_content, generate_video_script, generate_narration (audio-first timing), hyperframes_render (one per scene, full feature access), merge_videos, add_audio, review_video, submit_final_answer",
         // Tailored TOOL chains for the other narrative services (owner
         // directive Nov 13 2026): every plan must reflect how ITS video type
         // is built. Feature narrowing is NOT allowed — every hyperframes_render
@@ -2447,7 +2451,7 @@ fn canned_plan(service_type: ServiceType, delivery_id: Uuid) -> String {
             "submit_final_answer(audio files) -> delivered audio",
         ],
         ServiceType::LandingPage => &[
-            "browserbase_crawl_website(source url) -> crawled facts",
+            "extract_site_profile(source url) -> factual SiteProfile; browserbase_crawl_website -> fallback crawled facts",
             "generate_video_script(facts, brief) -> scene plan",
             "generate_narration(scene lines) -> narration.mp3 + timeline",
             "hyperframes_render(scene compositions) -> visuals.mp4",

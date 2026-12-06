@@ -3011,6 +3011,37 @@ impl GeminiClient {
                         },
                     },
 
+                    // SCRAPEGRAPH SITE PROFILE — factual prospect facts
+                    // =====================================================================
+
+                    FunctionDeclaration {
+                        name: "extract_site_profile".to_string(),
+                        description: "Extract a factual SiteProfile for the prospect website via the ScrapeGraphAI private service. Returns site name, tagline, description, category, audience, features, pricing, the prospect's own CTA, social proof, contact channels, source URLs and warnings. Call this FIRST for landing-page/site samples; use only the returned facts in the script. If it fails, fall back to browserbase_crawl_website.".to_string(),
+                        parameters: Parameters {
+                            param_type: "object".to_string(),
+                            properties: {
+                                let mut props = HashMap::new();
+                                props.insert("url".to_string(), PropertyDefinition {
+                                    prop_type: "string".to_string(),
+                                    description: "The prospect website URL (e.g. 'https://stripe.com')".to_string(),
+                                    items: None,
+                                });
+                                props.insert("max_pages".to_string(), PropertyDefinition {
+                                    prop_type: "number".to_string(),
+                                    description: "Maximum priority pages to read (1-20, default: 12).".to_string(),
+                                    items: None,
+                                });
+                                props.insert("force".to_string(), PropertyDefinition {
+                                    prop_type: "boolean".to_string(),
+                                    description: "Bypass any future cache (default: false).".to_string(),
+                                    items: None,
+                                });
+                                props
+                            },
+                            required: vec!["url".to_string()],
+                        },
+                    },
+
                     // VECTORIZE CRAWLED CONTENT — store pages in Qdrant for semantic search
                     // =====================================================================
 

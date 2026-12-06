@@ -68,34 +68,6 @@ services:
       - key: ARTIFACT_MIN_BYTES
         value: "50000"
 
-  # Serverless site-profile extraction for landing-page samples.
-  # Render Workflows run each task in its own instance and deprovision it.
-  # If the Chromium build fails here, use scrapegraph_service/Dockerfile as a
-  # private service instead.
-  - type: workflow
-    name: videosync-scrapegraph
-    slug: videosync-scrapegraph
-    runtime: python
-    region: frankfurt
-    rootDir: ./scrapegraph_service
-    buildCommand: pip install -r requirements.txt && playwright install --with-deps chromium
-    startCommand: python workflows_app.py
-    envVars:
-      - key: PYTHON_VERSION
-        value: "3.12.3"
-      - key: NVIDIA_API_KEY
-        sync: false
-      - key: NVIDIA_NIM_MODEL
-        value: nvidia/nemotron-3-ultra-550b-a55b
-      - key: NVIDIA_NIM_MODEL_TOKENS
-        value: "1000000"
-      - key: SCRAPEGRAPH_PAGE_CONCURRENCY
-        value: "3"
-      - key: SCRAPEGRAPH_TASK_PLAN
-        value: 2c-4g
-      - key: SCRAPEGRAPH_TASK_TIMEOUT_SECS
-        value: "900"
-
   - type: keyvalue
     name: clipping-queue
     plan: free

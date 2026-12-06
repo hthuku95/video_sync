@@ -257,6 +257,7 @@ pub fn tool_discovery_enabled() -> bool {
 /// one service from silently missing a capability the others have.
 fn narrative_core() -> Vec<&'static str> {
     vec![
+        "extract_site_profile",
         "browserbase_crawl_website",
         "vectorize_crawled_content",
         "search_crawled_content",

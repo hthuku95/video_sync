@@ -3764,6 +3764,7 @@ pub async fn execute_tool_claude(name: &str, args: &Value) -> String {
         "create_blank_video" => execute_create_blank_video_claude(args),
         "generate_image" => execute_generate_image_claude(args).await,
         "edit_image" => execute_edit_image_claude(args).await,
+        "extract_site_profile" => execute_extract_site_profile_claude(args).await,
         "browserbase_crawl_website" => execute_browserbase_crawl_website_claude(args).await,
         "auto_generate_video" => execute_auto_generate_video_claude(args).await,
         "generate_video_queries" => execute_generate_video_queries_claude(args),
@@ -4199,6 +4200,7 @@ pub async fn execute_tool_gemini(name: &str, args: &HashMap<String, Value>) -> S
         "create_blank_video" => execute_create_blank_video_gemini(args),
         "generate_image" => execute_generate_image_gemini(args).await,
         "edit_image" => execute_edit_image_gemini(args).await,
+        "extract_site_profile" => execute_extract_site_profile_gemini(args).await,
         "browserbase_crawl_website" => execute_browserbase_crawl_website_gemini(args).await,
         "auto_generate_video" => execute_auto_generate_video_gemini(args).await,
         "generate_video_queries" => execute_generate_video_queries_gemini(args),
@@ -23829,6 +23831,50 @@ async fn execute_run_director_claude(args: &Value, ctx: &ToolExecutionContext) -
     let brief = args.get("brief").and_then(|v| v.as_str()).unwrap_or("");
     let feedback = args.get("feedback").and_then(|v| v.as_str());
     execute_run_director_impl(brief, feedback, ctx).await
+}
+
+// ── extract_site_profile (ScrapeGraphAI private service) ─────────────────
+async fn execute_extract_site_profile_claude(args: &serde_json::Value) -> String {
+    let url = args.get("url").and_then(|v| v.as_str()).unwrap_or("").trim();
+    let max_pages = args
+        .get("max_pages")
+        .and_then(|v| v.as_u64())
+        .unwrap_or(12) as usize;
+    let force = args.get("force").and_then(|v| v.as_bool()).unwrap_or(false);
+
+    match crate::services::scrapegraph_client::extract_site_profile(url, max_pages, force).await {
+        Ok(value) => serde_json::to_string_pretty(&value)
+            .unwrap_or_else(|e| format!("extract_site_profile JSON encode failed: {e}")),
+        Err(e) => format!(
+            "❌ extract_site_profile failed: {e}. Fall back to browserbase_crawl_website if available."
+        ),
+    }
+}
+
+async fn execute_extract_site_profile_gemini(
+    args: &std::collections::HashMap<String, serde_json::Value>,
+) -> String {
+    let url = args
+        .get("url")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim();
+    let max_pages = args
+        .get("max_pages")
+        .and_then(|v| v.as_u64())
+        .unwrap_or(12) as usize;
+    let force = args
+        .get("force")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+
+    match crate::services::scrapegraph_client::extract_site_profile(url, max_pages, force).await {
+        Ok(value) => serde_json::to_string_pretty(&value)
+            .unwrap_or_else(|e| format!("extract_site_profile JSON encode failed: {e}")),
+        Err(e) => format!(
+            "❌ extract_site_profile failed: {e}. Fall back to browserbase_crawl_website if available."
+        ),
+    }
 }
 
 // ── browserbase_crawl_website ────────────────────────────────────────────
