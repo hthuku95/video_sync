@@ -57,7 +57,9 @@ def test_discover_resolves_redirect_before_host_filter(monkeypatch):
             )
         return httpx.Response(404)
 
-    client = httpx.Client(transport=httpx.MockTransport(handler))
+    client = httpx.Client(
+        transport=httpx.MockTransport(handler), follow_redirects=True
+    )
     try:
         urls = discovery.discover_urls(
             "https://redirect.example", max_pages=3, client=client
