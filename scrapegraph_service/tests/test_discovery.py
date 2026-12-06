@@ -43,6 +43,33 @@ def test_normalizes_same_host_only():
     assert discovery.normalize_page_url("https://other.example/pricing", base) is None
 
 
+def test_discover_resolves_redirect_before_host_filter(monkeypatch):
+    monkeypatch.setattr(discovery, "is_safe_url", lambda _url: True)
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.host == "redirect.example":
+            return httpx.Response(
+                302, headers={"Location": "https://example.com/"}
+            )
+        if request.url.path == "/":
+            return httpx.Response(
+                200, text='<a href="/pricing">Pricing</a><a href="/features">Features</a>'
+            )
+        return httpx.Response(404)
+
+    client = httpx.Client(transport=httpx.MockTransport(handler))
+    try:
+        urls = discovery.discover_urls(
+            "https://redirect.example", max_pages=3, client=client
+        )
+    finally:
+        client.close()
+
+    assert urls[0] == "https://example.com/"
+    assert "https://example.com/pricing" in urls
+    assert "https://example.com/features" in urls
+
+
 def test_discover_uses_sitemap_and_navigation(monkeypatch):
     monkeypatch.setattr(discovery, "is_safe_url", lambda _url: True)
 

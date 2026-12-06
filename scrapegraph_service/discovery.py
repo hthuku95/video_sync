@@ -309,6 +309,27 @@ def _fetch_text(client: httpx.Client, url: str) -> str | None:
         return None
 
 
+def _fetch_homepage(client: httpx.Client, base_url: str) -> tuple[str, str | None]:
+    """Fetch the homepage and resolve redirects before using its host.
+
+    Prospect records often point at a Product Hunt/redirect URL. Discovery must
+    run against the final site, not the redirector's host.
+    """
+    try:
+        response = client.get(base_url)
+        final_url = str(response.url)
+        if final_url and final_url != base_url:
+            try:
+                base_url = normalize_base_url(final_url)
+            except ValueError:
+                pass
+        text = response.text if response.status_code < 400 else None
+        return base_url, (text[:2_000_000] if text else None)
+    except Exception as exc:  # noqa: BLE001 - discovery must not fail the graph
+        logger.info("discovery: homepage fetch failed for %s: %s", base_url, exc)
+        return base_url, None
+
+
 def _sitemap_candidates(client: httpx.Client, base_url: str) -> list[str]:
     base = urlparse(base_url)
     origin = f"{base.scheme}://{base.netloc}"
@@ -378,7 +399,7 @@ def discover_urls(
         )
 
     try:
-        homepage = _fetch_text(client, base)
+        base, homepage = _fetch_homepage(client, base)
         sitemap_pages = _collect_sitemap_urls(client, base)
         nav_pages = _extract_links(homepage or "", base)
     finally:
