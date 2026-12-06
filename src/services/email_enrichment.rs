@@ -82,7 +82,7 @@ fn decode_cfemail(hex_value: &str) -> Option<String> {
 fn extract_emails(html: &str) -> Vec<String> {
     let mut found: HashSet<String> = HashSet::new();
 
-    if let Ok(re) = regex::Regex::new(r#"(?i)mailto:([^"'?>\\s]+)"#) {
+    if let Ok(re) = regex::Regex::new(r#"(?i)mailto:([^"'?>\s]+)"#) {
         for cap in re.captures_iter(html) {
             if let Some(value) = cap.get(1) {
                 found.insert(value.as_str().to_string());
@@ -293,7 +293,8 @@ mod tests {
 
     #[test]
     fn extracts_mailto_plain_and_cloudflare_addresses() {
-        let cf = "data-cfemail=\"9b96969b\""; // xor key 0x9b over "96969b"
+        // key 0x9b + XOR-encoded bytes for "a@b.co"
+        let cf = "data-cfemail=\"9bfadbf9b5f8f4\"";
         let html = format!(
             "mailto:Founder@Example.com contact@site.example {cf} plain hello@site.example"
         );
@@ -301,6 +302,7 @@ mod tests {
         assert!(emails.iter().any(|e| e == "founder@example.com"));
         assert!(emails.iter().any(|e| e == "contact@site.example"));
         assert!(emails.iter().any(|e| e == "hello@site.example"));
+        assert!(emails.iter().any(|e| e == "a@b.co"));
     }
 
     #[test]
