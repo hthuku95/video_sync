@@ -150,6 +150,13 @@ pub async fn generate_video_script_best_effort(
         .ok()
         .filter(|k| !k.trim().is_empty())
         .map(NvidiaNimClient::new);
+    // The shared key can be at its 40 RPM ceiling while education runs; the
+    // dedicated education key is a separate budget. Use it before falling to
+    // Qwen/DeepSeek (both currently unhealthy on this account).
+    let nvidia_education = std::env::var("NVIDIA_API_KEY_EDUCATION")
+        .ok()
+        .filter(|k| !k.trim().is_empty())
+        .map(NvidiaNimClient::new);
     let deepseek = std::env::var("DEEPSEEK_API_KEY")
         .ok()
         .filter(|k| !k.trim().is_empty())
@@ -159,6 +166,12 @@ pub async fn generate_video_script_best_effort(
         nvidia.as_ref(),
         prompt,
         "NVIDIA NIM (script)",
+        "trying education NIM"
+    );
+    try_provider!(
+        nvidia_education.as_ref(),
+        prompt,
+        "NVIDIA NIM education (script)",
         "trying Qwen"
     );
     try_provider!(qwen.as_ref(), prompt, "Qwen (script)", "trying DeepSeek");
