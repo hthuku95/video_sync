@@ -123,7 +123,7 @@ fn extract_emails(html: &str) -> Vec<String> {
 }
 
 fn confidence_for(quality: EmailQuality, path: &str) -> f32 {
-    let base = match quality {
+    let base: f32 = match quality {
         EmailQuality::Role => 0.95,
         EmailQuality::Personal => 0.9,
         EmailQuality::Generic => 0.8,
