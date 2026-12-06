@@ -9,6 +9,8 @@ pub mod campaign_engine;
 pub mod craft_qa;
 pub mod chat_agent_worker;
 pub mod cookie_health;
+pub mod email_enrichment;
+pub mod email_quality;
 pub mod email_service;
 pub mod generated_artifacts;
 pub mod media_review;

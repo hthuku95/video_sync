@@ -124,6 +124,10 @@ pub fn prospect_routes() -> Router {
             post(generate_prospect_sample_pack),
         )
         .route(
+            "/api/admin/prospects/:id/re-enrich-contact",
+            post(re_enrich_prospect_contact),
+        )
+        .route(
             "/api/admin/prospects/:id/send-email",
             post(send_prospect_email_handler),
         )
@@ -2415,11 +2419,10 @@ fn extract_instagram_handle(description: &str) -> Option<String> {
 
 fn extract_business_email(description: &str) -> Option<String> {
     let regex = Regex::new(r"(?i)\b[a-z0-9._%+\-]+@[a-z0-9.\-]+\.[a-z]{2,}\b").ok()?;
-    regex.find(description).map(|m| {
-        m.as_str()
-            .trim_matches(|c: char| ",.;:()[]{}".contains(c))
-            .to_string()
-    })
+    let candidates: Vec<&str> = regex.find_iter(description).map(|m| m.as_str()).collect();
+    // Never promote a support/ticket inbox to business_email. Pick the best
+    // sendable candidate instead (role > personal > generic).
+    crate::services::email_quality::best_email(candidates).map(|(email, _)| email)
 }
 
 fn extract_external_url(description: &str) -> Option<String> {
@@ -2550,15 +2553,15 @@ pub(crate) fn kick_caption_signals(text: &str) -> Vec<String> {
 }
 
 fn extract_best_business_email(description: &str) -> Option<String> {
-    extract_business_email(description).or_else(|| {
-        let normalized = normalize_obfuscated_contact_text(description);
-        let regex = Regex::new(r"(?i)\b[a-z0-9._%+\-]+@[a-z0-9.\-]+\.[a-z]{2,}\b").ok()?;
-        regex.find(&normalized).map(|m| {
-            m.as_str()
-                .trim_matches(|c: char| ",.;:()[]{}".contains(c))
-                .to_string()
-        })
-    })
+    let regex = Regex::new(r"(?i)\b[a-z0-9._%+\-]+@[a-z0-9.\-]+\.[a-z]{2,}\b").ok()?;
+    let mut candidates: Vec<String> = regex
+        .find_iter(description)
+        .map(|m| m.as_str().to_string())
+        .collect();
+    let normalized = normalize_obfuscated_contact_text(description);
+    candidates.extend(regex.find_iter(&normalized).map(|m| m.as_str().to_string()));
+    let refs: Vec<&str> = candidates.iter().map(String::as_str).collect();
+    crate::services::email_quality::best_email(refs).map(|(email, _)| email)
 }
 
 fn extract_best_external_url(description: &str) -> Option<String> {
@@ -3812,6 +3815,7 @@ async fn bulk_send_prospect_emails(
     // Collect candidate list, skipping prospects without an email script.
     let mut candidates: Vec<(uuid::Uuid, String, String, String, String)> = Vec::new();
     let mut skipped_no_script = 0usize;
+    let mut skipped_unsendable = 0usize;
     for r in rows {
         let id: uuid::Uuid = r.get("id");
         let name: String = r.get("display_name");
@@ -3826,11 +3830,15 @@ async fn bulk_send_prospect_emails(
         let service: String = r
             .get::<Option<String>, _>("service_type")
             .unwrap_or_else(|| "landing_page".to_string());
+        let sendable_email = crate::services::email_quality::classify_email(&email).is_sendable();
         match (script, samples_only) {
-            // Full mode: an outreach script is required (the email sends it).
-            (Some(s), false) if !s.is_empty() => candidates.push((id, name, email, s, service)),
-            // Samples-only mode: scripts are irrelevant — the sample is the
-            // outreach surface. Prospects without scripts are eligible.
+            // Full mode: an outreach script AND a sendable (non-support)
+            // address are required.
+            (Some(s), false) if !s.is_empty() && sendable_email => {
+                candidates.push((id, name, email, s, service))
+            }
+            (Some(_), false) if !sendable_email => skipped_unsendable += 1,
+            // Samples-only mode: scripts are irrelevant and no email is sent.
             (_, true) => candidates.push((id, name, email, String::new(), service)),
             _ => skipped_no_script += 1,
         }
@@ -3847,6 +3855,7 @@ async fn bulk_send_prospect_emails(
                 "No prospects with emails and outreach scripts to send. Generate outreach first.".to_string()
             },
             "skipped_no_script": skipped_no_script,
+            "skipped_unsendable_email": skipped_unsendable,
         })));
     }
 
@@ -4468,6 +4477,164 @@ async fn generate_prospect_sample_pack(
     create_prospect_sample_pack_core(state, id, req).await
 }
 
+/// Render-native contact enrichment: crawl the prospect's public pages,
+/// extract addresses, classify them, and validate MX over DNS-over-HTTPS.
+/// SMTP mailbox verification is impossible on Render (port 25 is blocked).
+async fn re_enrich_prospect_contact(
+    Extension(state): Extension<Arc<AppState>>,
+    Extension(claims): Extension<crate::models::auth::Claims>,
+    Path(id): Path<Uuid>,
+) -> Result<Json<serde_json::Value>, (StatusCode, Json<ErrorResponse>)> {
+    let is_admin = claims.is_superuser || claims.is_staff;
+    if !is_admin {
+        let owned: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM prospects WHERE id = $1 AND sourced_by = $2)",
+        )
+        .bind(id)
+        .bind(claims.sub.parse::<i32>().unwrap_or(0))
+        .fetch_one(&state.db_pool)
+        .await
+        .unwrap_or(false);
+        if !owned {
+            return Err((
+                StatusCode::FORBIDDEN,
+                Json(ErrorResponse {
+                    success: false,
+                    message: "You can only enrich prospects you sourced.".to_string(),
+                }),
+            ));
+        }
+    }
+
+    let row = sqlx::query(
+        "SELECT display_name, platform_url, external_url FROM prospects WHERE id=$1",
+    )
+    .bind(id)
+    .fetch_optional(&state.db_pool)
+    .await
+    .map_err(|e| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(ErrorResponse {
+                success: false,
+                message: e.to_string(),
+            }),
+        )
+    })?
+    .ok_or_else(|| {
+        (
+            StatusCode::NOT_FOUND,
+            Json(ErrorResponse {
+                success: false,
+                message: "Prospect not found".to_string(),
+            }),
+        )
+    })?;
+
+    let display_name: String = row.get("display_name");
+    let platform_url: Option<String> = row.get("platform_url");
+    let external_url: Option<String> = row.get("external_url");
+    let url = external_url
+        .filter(|value| value.starts_with("http://") || value.starts_with("https://"))
+        .or_else(|| {
+            platform_url
+                .filter(|value| value.starts_with("http://") || value.starts_with("https://"))
+        })
+        .unwrap_or_default();
+    if url.is_empty() {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            Json(ErrorResponse {
+                success: false,
+                message: "Prospect has no http(s) website or external URL to crawl.".to_string(),
+            }),
+        ));
+    }
+
+    let candidates = tokio::time::timeout(
+        std::time::Duration::from_secs(75),
+        crate::services::email_enrichment::find_published_emails(&url, 8, 50),
+    )
+    .await
+    .unwrap_or_default();
+
+    if let Some(best) = candidates.first() {
+        let enrichment = serde_json::json!({
+            "email_quality": best.quality.as_str(),
+            "email_source": best.source,
+            "email_confidence": best.confidence,
+            "mx_valid": best.mx_valid,
+            "email_verified_at": chrono::Utc::now().to_rfc3339(),
+            "needs_contact": false,
+            "contact_channel": "email",
+        });
+        sqlx::query(
+            "UPDATE prospects \
+             SET business_email=$1, \
+                 contact_enrichment = COALESCE(contact_enrichment,'{}'::jsonb) || $2::jsonb, \
+                 updated_at=NOW() \
+             WHERE id=$3",
+        )
+        .bind(&best.email)
+        .bind(enrichment)
+        .bind(id)
+        .execute(&state.db_pool)
+        .await
+        .map_err(|e| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(ErrorResponse {
+                    success: false,
+                    message: e.to_string(),
+                }),
+            )
+        })?;
+        return Ok(Json(serde_json::json!({
+            "success": true,
+            "prospect": display_name,
+            "email": best.email,
+            "quality": best.quality.as_str(),
+            "confidence": best.confidence,
+            "mx_valid": best.mx_valid,
+            "source": best.source,
+            "candidates": candidates.len(),
+        })));
+    }
+
+    let enrichment = serde_json::json!({
+        "needs_contact": true,
+        "contact_channel": "form_or_linkedin",
+        "enrichment_attempted_at": chrono::Utc::now().to_rfc3339(),
+        "enrichment_source_url": url,
+    });
+    sqlx::query(
+        "UPDATE prospects \
+         SET contact_enrichment = COALESCE(contact_enrichment,'{}'::jsonb) || $1::jsonb, \
+             updated_at=NOW() \
+         WHERE id=$2",
+    )
+    .bind(enrichment)
+    .bind(id)
+    .execute(&state.db_pool)
+    .await
+    .map_err(|e| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(ErrorResponse {
+                success: false,
+                message: e.to_string(),
+            }),
+        )
+    })?;
+    Ok(Json(serde_json::json!({
+        "success": true,
+        "prospect": display_name,
+        "email": null,
+        "message": "No published sendable email found; use the contact form or LinkedIn.",
+        "candidates": 0,
+    })))
+}
+
 /// Core of the per-prospect sample-pack generation (shared by the admin
 /// handler AND the outreach batch worker — the worker passes no overrides).
 /// Returns the response JSON containing delivery_id on success.
@@ -4988,6 +5155,21 @@ async fn send_prospect_email_handler(
             ));
         }
     };
+
+    let email_quality = crate::services::email_quality::classify_email(&to_email);
+    if !email_quality.is_sendable() {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            Json(ErrorResponse {
+                success: false,
+                message: format!(
+                    "Refusing to send to a {} address ({}). Use a founder/partnership contact instead.",
+                    email_quality.as_str(),
+                    to_email
+                ),
+            }),
+        ));
+    }
 
     let script = match email_script {
         Some(s) if !s.is_empty() => s,
