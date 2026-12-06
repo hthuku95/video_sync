@@ -4859,7 +4859,7 @@ pub(crate) async fn create_prospect_sample_pack_core(
     let service_offer = service_offer_line(&service);
 
     let prompt = format!(
-        "Revenue sample pack for {product_name}. Create {service_offer}: 1 polished buyer-facing video/sample, 3 short hooks/caption variants, and a visual packaging concept. Category: {category}. Notes: {notes}. Public source: {source_url}.",
+        "Revenue sample pack for {product_name}. Produce one polished sample video FOR {product_name}, using its public site as the factual source. Include 3 short hooks/caption variants and a visual packaging concept. Category: {category}. Notes: {notes}. Public source: {source_url}.",
         notes = request.notes.unwrap_or_default(),
     );
     let mut extra = json!({
@@ -4979,7 +4979,7 @@ pub(crate) async fn create_prospect_sample_pack_core(
         crate::services::ServiceInput {
             title: format!("Revenue sample pack for {}", display_name),
             brief: format!(
-                "{prompt}\n\nProspect description: {description}\n\nCreate a buyer-facing sample for this service: {service_offer}. It should be strong enough to send in an X DM or email, use the available public source/reference, include concise narration, and end with a clear CTA for the starter offer.{scraped_context}"
+                "{prompt}\n\nProspect description: {description}\n\nThis is a sample video FOR the prospect. Use only facts from its public site. Describe the prospect's product, features, pricing, and its own CTA. Never mention VideoSync, our video service, our plans, pricing, starter offer, AI-generated video, or buyer-facing sample. It should be strong enough to send in an X DM or email, use the available public source/reference, and include concise narration.{scraped_context}"
             ),
             source_url: if has_product_url { Some(source_url.clone()) } else { None },
             style: agentic_style,
