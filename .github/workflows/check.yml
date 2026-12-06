@@ -37,3 +37,6 @@ jobs:
 
       - name: Email quality tests
         run: cargo test --lib services::email_quality::tests
+
+      - name: Email enrichment tests
+        run: cargo test --lib services::email_enrichment::tests

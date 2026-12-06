@@ -124,6 +124,10 @@ pub fn prospect_routes() -> Router {
             post(generate_prospect_sample_pack),
         )
         .route(
+            "/api/admin/prospects/:id/re-enrich-contact",
+            post(re_enrich_prospect_contact),
+        )
+        .route(
             "/api/admin/prospects/:id/send-email",
             post(send_prospect_email_handler),
         )
@@ -4471,6 +4475,164 @@ async fn generate_prospect_sample_pack(
         }
     }
     create_prospect_sample_pack_core(state, id, req).await
+}
+
+/// Render-native contact enrichment: crawl the prospect's public pages,
+/// extract addresses, classify them, and validate MX over DNS-over-HTTPS.
+/// SMTP mailbox verification is impossible on Render (port 25 is blocked).
+async fn re_enrich_prospect_contact(
+    Extension(state): Extension<Arc<AppState>>,
+    Extension(claims): Extension<crate::models::auth::Claims>,
+    Path(id): Path<Uuid>,
+) -> Result<Json<serde_json::Value>, (StatusCode, Json<ErrorResponse>)> {
+    let is_admin = claims.is_superuser || claims.is_staff;
+    if !is_admin {
+        let owned: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM prospects WHERE id = $1 AND sourced_by = $2)",
+        )
+        .bind(id)
+        .bind(claims.sub.parse::<i32>().unwrap_or(0))
+        .fetch_one(&state.db_pool)
+        .await
+        .unwrap_or(false);
+        if !owned {
+            return Err((
+                StatusCode::FORBIDDEN,
+                Json(ErrorResponse {
+                    success: false,
+                    message: "You can only enrich prospects you sourced.".to_string(),
+                }),
+            ));
+        }
+    }
+
+    let row = sqlx::query(
+        "SELECT display_name, platform_url, external_url FROM prospects WHERE id=$1",
+    )
+    .bind(id)
+    .fetch_optional(&state.db_pool)
+    .await
+    .map_err(|e| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(ErrorResponse {
+                success: false,
+                message: e.to_string(),
+            }),
+        )
+    })?
+    .ok_or_else(|| {
+        (
+            StatusCode::NOT_FOUND,
+            Json(ErrorResponse {
+                success: false,
+                message: "Prospect not found".to_string(),
+            }),
+        )
+    })?;
+
+    let display_name: String = row.get("display_name");
+    let platform_url: Option<String> = row.get("platform_url");
+    let external_url: Option<String> = row.get("external_url");
+    let url = external_url
+        .filter(|value| value.starts_with("http://") || value.starts_with("https://"))
+        .or_else(|| {
+            platform_url
+                .filter(|value| value.starts_with("http://") || value.starts_with("https://"))
+        })
+        .unwrap_or_default();
+    if url.is_empty() {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            Json(ErrorResponse {
+                success: false,
+                message: "Prospect has no http(s) website or external URL to crawl.".to_string(),
+            }),
+        ));
+    }
+
+    let candidates = tokio::time::timeout(
+        std::time::Duration::from_secs(75),
+        crate::services::email_enrichment::find_published_emails(&url, 8, 50),
+    )
+    .await
+    .unwrap_or_default();
+
+    if let Some(best) = candidates.first() {
+        let enrichment = serde_json::json!({
+            "email_quality": best.quality.as_str(),
+            "email_source": best.source,
+            "email_confidence": best.confidence,
+            "mx_valid": best.mx_valid,
+            "email_verified_at": chrono::Utc::now().to_rfc3339(),
+            "needs_contact": false,
+            "contact_channel": "email",
+        });
+        sqlx::query(
+            "UPDATE prospects \
+             SET business_email=$1, \
+                 contact_enrichment = COALESCE(contact_enrichment,'{}'::jsonb) || $2::jsonb, \
+                 updated_at=NOW() \
+             WHERE id=$3",
+        )
+        .bind(&best.email)
+        .bind(enrichment)
+        .bind(id)
+        .execute(&state.db_pool)
+        .await
+        .map_err(|e| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(ErrorResponse {
+                    success: false,
+                    message: e.to_string(),
+                }),
+            )
+        })?;
+        return Ok(Json(serde_json::json!({
+            "success": true,
+            "prospect": display_name,
+            "email": best.email,
+            "quality": best.quality.as_str(),
+            "confidence": best.confidence,
+            "mx_valid": best.mx_valid,
+            "source": best.source,
+            "candidates": candidates.len(),
+        })));
+    }
+
+    let enrichment = serde_json::json!({
+        "needs_contact": true,
+        "contact_channel": "form_or_linkedin",
+        "enrichment_attempted_at": chrono::Utc::now().to_rfc3339(),
+        "enrichment_source_url": url,
+    });
+    sqlx::query(
+        "UPDATE prospects \
+         SET contact_enrichment = COALESCE(contact_enrichment,'{}'::jsonb) || $1::jsonb, \
+             updated_at=NOW() \
+         WHERE id=$2",
+    )
+    .bind(enrichment)
+    .bind(id)
+    .execute(&state.db_pool)
+    .await
+    .map_err(|e| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(ErrorResponse {
+                success: false,
+                message: e.to_string(),
+            }),
+        )
+    })?;
+    Ok(Json(serde_json::json!({
+        "success": true,
+        "prospect": display_name,
+        "email": null,
+        "message": "No published sendable email found; use the contact form or LinkedIn.",
+        "candidates": 0,
+    })))
 }
 
 /// Core of the per-prospect sample-pack generation (shared by the admin
