@@ -4976,6 +4976,22 @@ async fn hf_persist_muxed_audio(
     if !meta.has_audio {
         return "❌ add_audio failed: muxed output has NO audio stream (audio_file missing or invalid).".to_string();
     }
+    // A stream existing is not enough: a render's silent placeholder track can
+    // be selected instead of the narration. Reject digital silence here so a
+    // silent "success" can never become the published deliverable.
+    match crate::audio::max_volume_db(&output) {
+        Ok(max) if max <= -50.0 => {
+            return format!(
+                "❌ add_audio failed: muxed output audio is silent (max {max:.1} dB). \
+                 The narration track was not mapped — input_file may already contain a silent audio stream. \
+                 Pass the rendered video as input_file and the narration as audio_file, or re-render without its silent track."
+            );
+        }
+        Ok(_) => {}
+        Err(e) => {
+            return format!("❌ add_audio failed: could not measure output audio: {e}");
+        }
+    }
     let url = match crate::cloud_storage::upload_local_file_to_cloud(
         &output,
         "video/mp4",

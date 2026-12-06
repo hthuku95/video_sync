@@ -3762,6 +3762,12 @@ async fn bulk_send_prospect_emails(
     if !req.include_contacted() {
         sql.push_str(" AND (contact_status IS NULL OR contact_status NOT IN ('contacted','replied','interested','deal','converted'))");
     }
+    // Deliberate exclusions (skipped, competitor) are never eligible for
+    // samples or sends, even when include_contacted is true.
+    sql.push_str(
+        " AND COALESCE(contact_status,'') <> 'skipped' \
+          AND COALESCE(contact_enrichment->>'competitor','false') <> 'true'",
+    );
     if let Some(ref st) = req.service_type {
         sql.push_str(" AND service_type = $");
         sql.push_str(&(binds.len() + 1).to_string());
@@ -4036,6 +4042,28 @@ async fn generate_outreach_message(
     Path(id): Path<Uuid>,
     Json(payload): Json<GenerateOutreachRequest>,
 ) -> Result<Json<serde_json::Value>, (StatusCode, Json<ErrorResponse>)> {
+    // Tenant boundary: the route is admin-or-whitelisted, so ownership must be
+    // checked before generating (and before spending LLM budget) on a prospect.
+    let is_admin = claims.is_superuser || claims.is_staff;
+    if !is_admin {
+        let owned: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM prospects WHERE id = $1 AND sourced_by = $2)",
+        )
+        .bind(id)
+        .bind(claims.sub.parse::<i32>().unwrap_or(0))
+        .fetch_one(&state.db_pool)
+        .await
+        .unwrap_or(false);
+        if !owned {
+            return Err((
+                StatusCode::FORBIDDEN,
+                Json(ErrorResponse {
+                    success: false,
+                    message: "You can only act on prospects you sourced.".to_string(),
+                }),
+            ));
+        }
+    }
     // Service switch (owner directive Sep 2026): outreach generation runs only
     // while the outreach group is on. Sending stored scripts needs no flag.
     if !crate::services::service_flags::service_enabled(&state.db_pool, "outreach").await {
@@ -5114,7 +5142,7 @@ async fn send_prospect_email_handler(
         }
     }
     let row = sqlx::query(
-        "SELECT display_name, business_email, email_script
+        "SELECT display_name, business_email, email_script, contact_status, contact_enrichment
          FROM prospects WHERE id=$1",
     )
     .bind(id)
@@ -5142,6 +5170,22 @@ async fn send_prospect_email_handler(
     let display_name: String = row.get("display_name");
     let email: Option<String> = row.get("business_email");
     let email_script: Option<String> = row.get("email_script");
+    let contact_status: Option<String> = row.get("contact_status");
+    let contact_enrichment: Option<serde_json::Value> = row.get("contact_enrichment");
+    let is_competitor = contact_enrichment
+        .as_ref()
+        .and_then(|value| value.get("competitor"))
+        .and_then(|value| value.as_bool())
+        .unwrap_or(false);
+    if contact_status.as_deref() == Some("skipped") || is_competitor {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            Json(ErrorResponse {
+                success: false,
+                message: "Prospect is excluded from outreach (skipped/competitor).".to_string(),
+            }),
+        ));
+    }
 
     let to_email = match email {
         Some(e) if !e.is_empty() => e,
@@ -12296,6 +12340,7 @@ async fn execute_search_dispatch(
 /// Shows samples_only batches at a glance (sample_ready vs email_sent etc.).
 async fn outreach_batch_status(
     Extension(state): Extension<Arc<AppState>>,
+    Extension(claims): Extension<crate::models::auth::Claims>,
     Path(id): Path<Uuid>,
 ) -> Result<Json<serde_json::Value>, (StatusCode, Json<ErrorResponse>)> {
     let batch: Option<(
@@ -12305,8 +12350,9 @@ async fn outreach_batch_status(
         i32,
         i32,
         Option<chrono::DateTime<chrono::Utc>>,
+        Option<i32>,
     )> = sqlx::query_as(
-        "SELECT id, service_type, status, total_items, emails_sent, completed_at
+        "SELECT id, service_type, status, total_items, emails_sent, completed_at, created_by
          FROM prospect_outreach_batches WHERE id = $1",
     )
     .bind(id)
@@ -12314,7 +12360,8 @@ async fn outreach_batch_status(
     .await
     .map_err(|e| db_err(e))?;
 
-    let Some((bid, service, batch_status, total, emails_sent, completed_at)) = batch else {
+    let Some((bid, service, batch_status, total, emails_sent, completed_at, created_by)) = batch
+    else {
         return Err((
             StatusCode::NOT_FOUND,
             Json(ErrorResponse {
@@ -12323,6 +12370,16 @@ async fn outreach_batch_status(
             }),
         ));
     };
+    let is_admin = claims.is_superuser || claims.is_staff;
+    if !is_admin && created_by != Some(claims.sub.parse::<i32>().unwrap_or(0)) {
+        return Err((
+            StatusCode::FORBIDDEN,
+            Json(ErrorResponse {
+                success: false,
+                message: "You can only view batches you created.".to_string(),
+            }),
+        ));
+    }
     let _ = bid;
 
     let items: Vec<(Uuid, String, String, Option<Uuid>, Option<String>)> = sqlx::query_as(
