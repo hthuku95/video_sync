@@ -1023,7 +1023,7 @@ pub async fn brief_violations(
     };
     // Measure the actual audio before deleting the temp file: a stream can
     // exist and still be a silent placeholder track.
-    let max_volume = crate::audio::max_volume_db(&path).ok();
+    let max_volume = crate::audio::max_volume_db(path.to_string_lossy().as_ref()).ok();
     let _ = std::fs::remove_file(&path);
 
     let duration = json["format"]["duration"]
