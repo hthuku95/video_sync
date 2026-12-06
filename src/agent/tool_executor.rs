@@ -1343,6 +1343,34 @@ struct ToolExecutionNodeStart {
 ///    (`auto_generate_video`, Manim, `run_director`) because those tools cannot
 ///    clip source video and previously hung until the 6h cap.
 async fn service_tool_deny(tool_name: &str, ctx: &ToolExecutionContext) -> Option<String> {
+    // Landing-page facts must come from the factual ScrapeGraphAI profile.
+    // search_tools can add browserbase back to the active set, so enforce this
+    // at execution time too. This is the fix for prospect samples drifting to
+    // the old raw-crawl path (and then inventing our offer).
+    if tool_name == "browserbase_crawl_website" {
+        if let Some(workflow_id) = ctx.workflow_id {
+            let workflow_type: Option<String> = sqlx::query_scalar(
+                "SELECT workflow_type FROM app_workflows WHERE id = $1",
+            )
+            .bind(workflow_id)
+            .fetch_optional(&ctx.app_state.db_pool)
+            .await
+            .ok()
+            .flatten();
+
+            if workflow_type.as_deref() == Some("agentic_landing_page") {
+                tracing::warn!(
+                    "🚫 browserbase_crawl_website denied for landing workflow {}; use extract_site_profile",
+                    workflow_id
+                );
+                return Some(
+                    r#"{"error":"browserbase_crawl_website is disabled for landing_page. Call extract_site_profile(url=\"...\") instead. It returns the factual SiteProfile and handles crawling internally. Do not retry browserbase_crawl_website."}"#
+                        .to_string(),
+                );
+            }
+        }
+    }
+
     if tool_name.starts_with("blender_") && !blender_tools_enabled() {
         tracing::warn!("🚫 tool '{}' denied: Blender disabled (no GPU)", tool_name);
         return Some(format!(
