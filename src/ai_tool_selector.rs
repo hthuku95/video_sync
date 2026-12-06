@@ -355,6 +355,21 @@ fn service_tool_names(scope: &str) -> Option<Vec<&'static str>> {
         // FullStack and unknown scopes intentionally keep the full belt below.
         _ => return None,
     };
+    // Landing pages must use the factual ScrapeGraphAI profile. Browserbase is
+    // still the fallback inside the profile service and remains available to
+    // other services (education/research), but do not let it crowd out the
+    // profile tool in the landing-page toolbelt.
+    if normalized == "landing_page" {
+        names.retain(|t| {
+            !matches!(
+                *t,
+                "browserbase_crawl_website"
+                    | "vectorize_crawled_content"
+                    | "search_crawled_content"
+            )
+        });
+    }
+
     // Manim/algorithm services can use the deterministic Manim tool in addition
     // to HyperFrames; keep it available when the service is switched ON.
     if matches!(normalized.as_str(), "manim_explainer" | "algorithm_viz") {
