@@ -31,6 +31,13 @@ pub fn add_audio(video_file: &str, audio_file: &str, output_file: &str) -> Resul
         .arg(video_file)
         .arg("-i")
         .arg(audio_file)
+        // Explicit mapping is critical. A HyperFrames render can carry its own
+        // silent stereo track; ffmpeg's default stream selection then picks
+        // that track over the mono narration and publishes a silent video.
+        .arg("-map")
+        .arg("0:v:0")
+        .arg("-map")
+        .arg("1:a:0")
         .arg("-c:v")
         .arg("copy")
         .arg("-c:a")
@@ -2279,6 +2286,40 @@ pub fn apply_surround_upmix(
         .arg("-y")
         .arg(output_file);
     execute_ffmpeg_command(command)
+}
+
+/// Peak volume in dBFS, used to reject a muxed video whose "audio" is a
+/// silent placeholder track. Returns an error when the file has no audio.
+pub fn max_volume_db(input_file: &str) -> Result<f64, String> {
+    let output = Command::new("ffmpeg")
+        .arg("-hide_banner")
+        .arg("-i")
+        .arg(input_file)
+        .arg("-af")
+        .arg("volumedetect")
+        .arg("-f")
+        .arg("null")
+        .arg("-")
+        .output()
+        .map_err(|e| format!("Failed to execute FFmpeg: {}", e))?;
+    if !output.status.success() {
+        return Err(String::from_utf8_lossy(&output.stderr)
+            .lines()
+            .last()
+            .unwrap_or("ffmpeg volume detection failed")
+            .to_string());
+    }
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    for line in stderr.lines() {
+        if let Some(rest) = line.split("max_volume:").nth(1) {
+            if let Some(value) = rest.split_whitespace().next() {
+                return value
+                    .parse::<f64>()
+                    .map_err(|e| format!("could not parse max_volume '{value}': {e}"));
+            }
+        }
+    }
+    Err("no max_volume in ffmpeg output (no audio stream?)".to_string())
 }
 
 pub fn detect_volume_levels(input_file: &str) -> Result<String, String> {

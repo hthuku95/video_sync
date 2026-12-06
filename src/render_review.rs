@@ -1021,6 +1021,9 @@ pub async fn brief_violations(
             return violations;
         }
     };
+    // Measure the actual audio before deleting the temp file: a stream can
+    // exist and still be a silent placeholder track.
+    let max_volume = crate::audio::max_volume_db(path.to_string_lossy().as_ref()).ok();
     let _ = std::fs::remove_file(&path);
 
     let duration = json["format"]["duration"]
@@ -1071,6 +1074,15 @@ pub async fn brief_violations(
         violations.push(
             "this service requires narration but the artifact has no audio stream".to_string(),
         );
+    }
+    if has_audio
+        && (require_audio || lower.contains("narration") || lower.contains("narrated"))
+        && max_volume.map(|value| value <= -50.0).unwrap_or(false)
+    {
+        violations.push(format!(
+            "artifact audio is silent (peak {:.1} dBFS) — narration was not mapped into the final mux",
+            max_volume.unwrap_or(-91.0)
+        ));
     }
 
     // A track that only covers part of the picture is the classic "visuals

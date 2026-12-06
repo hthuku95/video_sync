@@ -331,6 +331,35 @@ async fn send_email_for_item(
         return Ok(true);
     }
 
+    // A skipped prospect or a competitor must never be emailed, even if an
+    // older batch still contains an item for them.
+    let blocked: Option<(Option<String>, Option<serde_json::Value>)> = sqlx::query_as(
+        "SELECT contact_status, contact_enrichment FROM prospects WHERE id = $1",
+    )
+    .bind(prospect_id)
+    .fetch_optional(&state.db_pool)
+    .await
+    .unwrap_or(None);
+    if let Some((status, enrichment)) = blocked {
+        let is_skipped = status.as_deref() == Some("skipped");
+        let is_competitor = enrichment
+            .as_ref()
+            .and_then(|value| value.get("competitor"))
+            .and_then(|value| value.as_bool())
+            .unwrap_or(false);
+        if is_skipped || is_competitor {
+            mark_item(
+                state,
+                item_id,
+                "skipped",
+                Some("prospect is skipped/competitor"),
+            )
+            .await;
+            maybe_complete_batch(state, batch_id).await;
+            return Ok(true);
+        }
+    }
+
     let script: Option<String> =
         sqlx::query_scalar("SELECT email_script FROM prospects WHERE id = $1")
             .bind(prospect_id)
