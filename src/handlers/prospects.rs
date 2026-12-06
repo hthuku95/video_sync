@@ -8064,22 +8064,39 @@ async fn instagram_list_leads(
 /// DELETE /api/instagram/leads
 /// Delete all Instagram leads for the authenticated user. Scoped to the
 /// caller so one user can never touch another user's leads.
+#[derive(Debug, Deserialize)]
+struct ClearInstagramLeadsQuery {
+    /// Admins must pass all=true to clear the whole team's leads; the default
+    /// remains scoped to the caller.
+    all: Option<bool>,
+}
+
 async fn instagram_clear_leads(
     Extension(state): Extension<Arc<AppState>>,
     Extension(claims): Extension<Claims>,
+    Query(q): Query<ClearInstagramLeadsQuery>,
 ) -> Json<serde_json::Value> {
     let user_id: i32 = claims.sub.parse().unwrap_or(0);
     if user_id == 0 {
         return Json(json!({"success": false, "error": "Invalid user id in JWT"}));
     }
-    match sqlx::query("DELETE FROM instagram_leads WHERE user_id = $1")
-        .bind(user_id)
-        .execute(&state.db_pool)
-        .await
-    {
+    let is_admin = claims.is_superuser || claims.is_staff;
+    let delete_all = is_admin && q.all.unwrap_or(false);
+    let result = if delete_all {
+        sqlx::query("DELETE FROM instagram_leads")
+            .execute(&state.db_pool)
+            .await
+    } else {
+        sqlx::query("DELETE FROM instagram_leads WHERE user_id = $1")
+            .bind(user_id)
+            .execute(&state.db_pool)
+            .await
+    };
+    match result {
         Ok(r) => Json(json!({
             "success": true,
             "deleted": r.rows_affected(),
+            "scope": if delete_all { "all" } else { "own" },
         })),
         Err(e) => Json(json!({"success": false, "error": format!("DB error: {e}")})),
     }
@@ -8100,23 +8117,37 @@ async fn instagram_generate_dm(
         );
     }
     let user_id: i32 = claims.sub.parse().unwrap_or(0);
+    let is_admin = claims.is_superuser || claims.is_staff;
 
     // Fetch the lead — scoped to the caller so one user can't DM another
-    // user's lead or learn that another user has that lead.
-    let row = match sqlx::query(
-        "SELECT username, full_name, bio, followers_count, category, hashtag_source,
-                external_url, email, service_type, sample_delivery_id, contact_enrichment
-         FROM instagram_leads WHERE id = $1 AND user_id = $2",
-    )
-    .bind(id)
-    .bind(user_id)
-    .fetch_optional(&state.db_pool)
-    .await
-    {
+    // user's lead or learn that another user has that lead. Admins may act on
+    // any lead, but the generated DM is still attributed to the lead's owner.
+    let row = if is_admin {
+        sqlx::query(
+            "SELECT username, full_name, bio, followers_count, category, hashtag_source,
+                    external_url, email, service_type, sample_delivery_id, contact_enrichment, user_id
+             FROM instagram_leads WHERE id = $1",
+        )
+        .bind(id)
+        .fetch_optional(&state.db_pool)
+        .await
+    } else {
+        sqlx::query(
+            "SELECT username, full_name, bio, followers_count, category, hashtag_source,
+                    external_url, email, service_type, sample_delivery_id, contact_enrichment, user_id
+             FROM instagram_leads WHERE id = $1 AND user_id = $2",
+        )
+        .bind(id)
+        .bind(user_id)
+        .fetch_optional(&state.db_pool)
+        .await
+    };
+    let row = match row {
         Ok(Some(r)) => r,
         Ok(None) => return Json(json!({"success": false, "error": "Lead not found"})),
         Err(e) => return Json(json!({"success": false, "error": format!("DB error: {}", e)})),
     };
+    let lead_user_id: i32 = row.get("user_id");
 
     let assigned_app: Option<String> = row
         .get::<Option<serde_json::Value>, _>("contact_enrichment")
@@ -8231,7 +8262,7 @@ async fn instagram_generate_dm(
     // Referral attribution (whitelisted non-admin senders only).
     let acting_is_admin = claims.is_superuser || claims.is_staff;
     let referral_url: Option<String> = if !acting_is_admin {
-        let uid = user_id;
+        let uid = lead_user_id;
         let app = assigned_app.as_deref().unwrap_or_else(|| {
             app_subdomain_for_service(service.as_deref().unwrap_or("landing_page"))
         });
@@ -8782,26 +8813,53 @@ async fn instagram_update_contact_status(
     // the revenue ledger uses these to show per-user conversion rates.
     // COALESCE on first_contacted_at preserves the earliest contact time
     // (don't reset if they flip contacted → replied → contacted).
-    match sqlx::query(
-        "UPDATE instagram_leads
-         SET contact_status     = $1,
-             first_contacted_at = CASE
-                WHEN $1 IN ('contacted','replied','converted') THEN COALESCE(first_contacted_at, NOW())
-                ELSE first_contacted_at
-             END,
-             converted_at       = CASE
-                WHEN $1 = 'converted' THEN COALESCE(converted_at, NOW())
-                ELSE converted_at
-             END,
-             updated_at         = NOW()
-         WHERE id = $2 AND user_id = $3"
-    )
-    .bind(&req.contact_status)
-    .bind(id)
-    .bind(user_id)
-    .execute(&state.db_pool)
-    .await {
-        Ok(_)  => Json(json!({"success": true})),
+    let is_admin = claims.is_superuser || claims.is_staff;
+    let result = if is_admin {
+        sqlx::query(
+            "UPDATE instagram_leads
+             SET contact_status     = $1,
+                 first_contacted_at = CASE
+                    WHEN $1 IN ('contacted','replied','converted') THEN COALESCE(first_contacted_at, NOW())
+                    ELSE first_contacted_at
+                 END,
+                 converted_at       = CASE
+                    WHEN $1 = 'converted' THEN COALESCE(converted_at, NOW())
+                    ELSE converted_at
+                 END,
+                 updated_at         = NOW()
+             WHERE id = $2",
+        )
+        .bind(&req.contact_status)
+        .bind(id)
+        .execute(&state.db_pool)
+        .await
+    } else {
+        sqlx::query(
+            "UPDATE instagram_leads
+             SET contact_status     = $1,
+                 first_contacted_at = CASE
+                    WHEN $1 IN ('contacted','replied','converted') THEN COALESCE(first_contacted_at, NOW())
+                    ELSE first_contacted_at
+                 END,
+                 converted_at       = CASE
+                    WHEN $1 = 'converted' THEN COALESCE(converted_at, NOW())
+                    ELSE converted_at
+                 END,
+                 updated_at         = NOW()
+             WHERE id = $2 AND user_id = $3",
+        )
+        .bind(&req.contact_status)
+        .bind(id)
+        .bind(user_id)
+        .execute(&state.db_pool)
+        .await
+    };
+    match result {
+        Ok(rows) if rows.rows_affected() == 0 => Json(json!({
+            "success": false,
+            "error": "Lead not found or not owned by you"
+        })),
+        Ok(_) => Json(json!({"success": true})),
         Err(e) => Json(json!({"success": false, "error": format!("DB error: {}", e)})),
     }
 }
@@ -9325,22 +9383,35 @@ async fn instagram_top_leads(
     Extension(claims): Extension<Claims>,
 ) -> Json<serde_json::Value> {
     let user_id: i32 = claims.sub.parse().unwrap_or(0);
-    let rows = match sqlx::query(
-        "SELECT id, username, full_name, bio, followers_count, profile_url, profile_pic_url,
-                is_verified, category, hashtag_source, email, external_url,
-                dm_script, contact_status, score, score_reason
-         FROM instagram_leads
-         WHERE user_id = $1
-           AND score >= 60
-           AND contact_status = 'new'
-           AND is_private = FALSE
-         ORDER BY (sample_delivery_id IS NULL) ASC, score DESC, followers_count DESC NULLS LAST
-         LIMIT 50",
-    )
-    .bind(user_id)
-    .fetch_all(&state.db_pool)
-    .await
-    {
+    let is_admin = claims.is_superuser || claims.is_staff;
+    let query = if is_admin {
+        sqlx::query(
+            "SELECT id, username, full_name, bio, followers_count, profile_url, profile_pic_url,
+                    is_verified, category, hashtag_source, email, external_url,
+                    dm_script, contact_status, score, score_reason
+             FROM instagram_leads
+             WHERE score >= 60
+               AND contact_status = 'new'
+               AND is_private = FALSE
+             ORDER BY (sample_delivery_id IS NULL) ASC, score DESC, followers_count DESC NULLS LAST
+             LIMIT 50",
+        )
+    } else {
+        sqlx::query(
+            "SELECT id, username, full_name, bio, followers_count, profile_url, profile_pic_url,
+                    is_verified, category, hashtag_source, email, external_url,
+                    dm_script, contact_status, score, score_reason
+             FROM instagram_leads
+             WHERE user_id = $1
+               AND score >= 60
+               AND contact_status = 'new'
+               AND is_private = FALSE
+             ORDER BY (sample_delivery_id IS NULL) ASC, score DESC, followers_count DESC NULLS LAST
+             LIMIT 50",
+        )
+        .bind(user_id)
+    };
+    let rows = match query.fetch_all(&state.db_pool).await {
         Ok(r) => r,
         Err(e) => return Json(json!({"success": false, "error": format!("DB error: {}", e)})),
     };
@@ -11622,16 +11693,32 @@ async fn instagram_update_service_type(
         }
     };
 
-    match sqlx::query(
-        "UPDATE instagram_leads SET service_type = $1, updated_at = NOW()
-         WHERE id = $2 AND user_id = $3",
-    )
-    .bind(service.as_deref())
-    .bind(id)
-    .bind(user_id)
-    .execute(&state.db_pool)
-    .await
-    {
+    let is_admin = claims.is_superuser || claims.is_staff;
+    let result = if is_admin {
+        sqlx::query(
+            "UPDATE instagram_leads SET service_type = $1, updated_at = NOW()
+             WHERE id = $2",
+        )
+        .bind(service.as_deref())
+        .bind(id)
+        .execute(&state.db_pool)
+        .await
+    } else {
+        sqlx::query(
+            "UPDATE instagram_leads SET service_type = $1, updated_at = NOW()
+             WHERE id = $2 AND user_id = $3",
+        )
+        .bind(service.as_deref())
+        .bind(id)
+        .bind(user_id)
+        .execute(&state.db_pool)
+        .await
+    };
+    match result {
+        Ok(rows) if rows.rows_affected() == 0 => Json(json!({
+            "success": false,
+            "error": "Lead not found or not owned by you"
+        })),
         Ok(_) => Json(json!({"success": true, "service_type": service})),
         Err(e) => Json(json!({"success": false, "error": format!("DB error: {}", e)})),
     }
