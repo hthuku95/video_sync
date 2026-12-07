@@ -160,9 +160,10 @@ def extract_web_research_core(
     """Discover pages for a topic/source and extract a ResearchProfile."""
     started = time.monotonic()
     base = normalize_base_url(url)
-    pages = discover_urls(base, max_pages=max_pages)
-    if not pages:
-        pages = [base]
+    # Topic research must read the authoritative article itself. Do not run
+    # site-wide sitemap discovery here: Wikipedia et al. have enormous sitemap
+    # indexes and would OOM/slow the research request.
+    pages = [base]
 
     prompt = RESEARCH_PROMPT.replace("{topic}", topic.strip() or "the topic")
     warnings: list[str] = []
@@ -170,42 +171,26 @@ def extract_web_research_core(
     result: Any = None
 
     try:
-        graph = SmartScraperMultiLiteGraph(
+        graph = SmartScraperGraph(
             prompt=prompt,
-            source=pages,
+            source=base,
             config=graph_config(),
             schema=ResearchProfile,
         )
         result = graph.run()
     except Exception as exc:  # noqa: BLE001 - retry narrows the failure
-        logger.warning("multi-page research failed: %s", exc)
-        warnings.append(f"multi-page research failed: {exc}")
+        logger.warning("schema research failed: %s", exc)
+        warnings.append(f"schema research failed: {exc}")
 
-        try:
-            graph = SmartScraperGraph(
-                prompt=prompt,
-                source=base,
-                config=graph_config(),
-                schema=ResearchProfile,
-            )
-            result = graph.run()
-            pages = [base]
-            fallback = True
-            warnings.append("fell back to the first source page")
-        except Exception as exc2:  # noqa: BLE001 - final fallback
-            logger.warning("single-page research failed: %s", exc2)
-            warnings.append(f"single-page research failed: {exc2}")
-
-            graph = SmartScraperGraph(
-                prompt=prompt,
-                source=base,
-                config=graph_config(),
-                schema=None,
-            )
-            result = graph.run()
-            pages = [base]
-            fallback = True
-            warnings.append("fell back to first-page JSON extraction")
+        graph = SmartScraperGraph(
+            prompt=prompt,
+            source=base,
+            config=graph_config(),
+            schema=None,
+        )
+        result = graph.run()
+        fallback = True
+        warnings.append("fell back to JSON research extraction")
 
     research = ResearchProfile.model_validate(_coerce_profile(result)).model_dump()
     for fact in research.get("key_facts", []):
