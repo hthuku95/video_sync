@@ -1343,30 +1343,39 @@ struct ToolExecutionNodeStart {
 ///    (`auto_generate_video`, Manim, `run_director`) because those tools cannot
 ///    clip source video and previously hung until the 6h cap.
 async fn service_tool_deny(tool_name: &str, ctx: &ToolExecutionContext) -> Option<String> {
-    // Landing-page facts must come from the factual ScrapeGraphAI profile.
-    // search_tools can add browserbase back to the active set, so enforce this
-    // at execution time too. This is the fix for prospect samples drifting to
-    // the old raw-crawl path (and then inventing our offer).
+    // ScrapeGraphAI is the default web-research layer. search_tools can add
+    // browserbase back to the active set, so enforce this at execution time too.
+    // An operator can re-enable it with SCRAPEGRAPH_ALLOW_BROWSERBASE=1.
     if tool_name == "browserbase_crawl_website" {
-        if let Some(workflow_id) = ctx.workflow_id {
-            let workflow_type: Option<String> = sqlx::query_scalar(
-                "SELECT workflow_type FROM app_workflows WHERE id = $1",
-            )
-            .bind(workflow_id)
-            .fetch_optional(&ctx.app_state.db_pool)
-            .await
-            .ok()
-            .flatten();
+        let allow_browserbase = std::env::var("SCRAPEGRAPH_ALLOW_BROWSERBASE")
+            .map(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes"))
+            .unwrap_or(false);
 
-            if workflow_type.as_deref() == Some("agentic_landing_page") {
-                tracing::warn!(
-                    "🚫 browserbase_crawl_website denied for landing workflow {}; use extract_site_profile",
-                    workflow_id
-                );
-                return Some(
-                    r#"{"error":"browserbase_crawl_website is disabled for landing_page. Call extract_site_profile(url=\"...\") instead. It returns the factual SiteProfile and handles crawling internally. Do not retry browserbase_crawl_website."}"#
-                        .to_string(),
-                );
+        if !allow_browserbase {
+            if let Some(workflow_id) = ctx.workflow_id {
+                let workflow_type: Option<String> = sqlx::query_scalar(
+                    "SELECT workflow_type FROM app_workflows WHERE id = $1",
+                )
+                .bind(workflow_id)
+                .fetch_optional(&ctx.app_state.db_pool)
+                .await
+                .ok()
+                .flatten();
+
+                if workflow_type
+                    .as_deref()
+                    .map(|value| value.starts_with("agentic_"))
+                    .unwrap_or(false)
+                {
+                    tracing::warn!(
+                        "🚫 browserbase_crawl_website denied for agent workflow {}; use ScrapeGraphAI",
+                        workflow_id
+                    );
+                    return Some(
+                        r#"{"error":"browserbase_crawl_website is disabled for agent workflows. Use extract_site_profile(url=\"...\") for a business/prospect site, or extract_web_research(url=\"...\", topic=\"...\") for education/topic research. They return verified facts and handle crawling internally. Do not retry browserbase_crawl_website."}"#
+                            .to_string(),
+                    );
+                }
             }
         }
     }
@@ -3793,6 +3802,7 @@ pub async fn execute_tool_claude(name: &str, args: &Value) -> String {
         "generate_image" => execute_generate_image_claude(args).await,
         "edit_image" => execute_edit_image_claude(args).await,
         "extract_site_profile" => execute_extract_site_profile_claude(args).await,
+        "extract_web_research" => execute_extract_web_research_claude(args).await,
         "browserbase_crawl_website" => execute_browserbase_crawl_website_claude(args).await,
         "auto_generate_video" => execute_auto_generate_video_claude(args).await,
         "generate_video_queries" => execute_generate_video_queries_claude(args),
@@ -4229,6 +4239,7 @@ pub async fn execute_tool_gemini(name: &str, args: &HashMap<String, Value>) -> S
         "generate_image" => execute_generate_image_gemini(args).await,
         "edit_image" => execute_edit_image_gemini(args).await,
         "extract_site_profile" => execute_extract_site_profile_gemini(args).await,
+        "extract_web_research" => execute_extract_web_research_gemini(args).await,
         "browserbase_crawl_website" => execute_browserbase_crawl_website_gemini(args).await,
         "auto_generate_video" => execute_auto_generate_video_gemini(args).await,
         "generate_video_queries" => execute_generate_video_queries_gemini(args),
@@ -23874,7 +23885,7 @@ async fn execute_extract_site_profile_claude(args: &serde_json::Value) -> String
         Ok(value) => serde_json::to_string_pretty(&value)
             .unwrap_or_else(|e| format!("extract_site_profile JSON encode failed: {e}")),
         Err(e) => format!(
-            "❌ extract_site_profile failed: {e}. Fall back to browserbase_crawl_website if available."
+            "❌ extract_site_profile failed: {e}. Browserbase is disabled for agent workflows; report the failure or proceed only with facts already in the brief."
         ),
     }
 }
@@ -23900,8 +23911,65 @@ async fn execute_extract_site_profile_gemini(
         Ok(value) => serde_json::to_string_pretty(&value)
             .unwrap_or_else(|e| format!("extract_site_profile JSON encode failed: {e}")),
         Err(e) => format!(
-            "❌ extract_site_profile failed: {e}. Fall back to browserbase_crawl_website if available."
+            "❌ extract_site_profile failed: {e}. Browserbase is disabled for agent workflows; report the failure or proceed only with facts already in the brief."
         ),
+    }
+}
+
+async fn execute_extract_web_research_claude(args: &serde_json::Value) -> String {
+    let url = args.get("url").and_then(|v| v.as_str()).unwrap_or("").trim();
+    let topic = args
+        .get("topic")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim();
+    let max_pages = args
+        .get("max_pages")
+        .and_then(|v| v.as_u64())
+        .unwrap_or(8) as usize;
+    let force = args.get("force").and_then(|v| v.as_bool()).unwrap_or(false);
+
+    match crate::services::scrapegraph_client::extract_web_research(
+        url, topic, max_pages, force,
+    )
+    .await
+    {
+        Ok(value) => serde_json::to_string_pretty(&value)
+            .unwrap_or_else(|e| format!("extract_web_research JSON encode failed: {e}")),
+        Err(e) => format!("❌ extract_web_research failed: {e}"),
+    }
+}
+
+async fn execute_extract_web_research_gemini(
+    args: &std::collections::HashMap<String, serde_json::Value>,
+) -> String {
+    let url = args
+        .get("url")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim();
+    let topic = args
+        .get("topic")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim();
+    let max_pages = args
+        .get("max_pages")
+        .and_then(|v| v.as_u64())
+        .unwrap_or(8) as usize;
+    let force = args
+        .get("force")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+
+    match crate::services::scrapegraph_client::extract_web_research(
+        url, topic, max_pages, force,
+    )
+    .await
+    {
+        Ok(value) => serde_json::to_string_pretty(&value)
+            .unwrap_or_else(|e| format!("extract_web_research JSON encode failed: {e}")),
+        Err(e) => format!("❌ extract_web_research failed: {e}"),
     }
 }
 

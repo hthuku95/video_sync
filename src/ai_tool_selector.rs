@@ -258,9 +258,7 @@ pub fn tool_discovery_enabled() -> bool {
 fn narrative_core() -> Vec<&'static str> {
     vec![
         "extract_site_profile",
-        "browserbase_crawl_website",
-        "vectorize_crawled_content",
-        "search_crawled_content",
+        "extract_web_research",
         "generate_image",
         "view_image",
         "generate_video_script",

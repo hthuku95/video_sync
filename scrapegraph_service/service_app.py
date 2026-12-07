@@ -14,7 +14,7 @@ import secrets
 from fastapi import FastAPI, Header, HTTPException
 from pydantic import BaseModel, Field
 
-from core import extract_site_profile_core
+from core import extract_site_profile_core, extract_web_research_core
 
 app = FastAPI(title="VideoSync ScrapeGraph Service", version="1.0.0")
 
@@ -22,6 +22,13 @@ app = FastAPI(title="VideoSync ScrapeGraph Service", version="1.0.0")
 class ProfileRequest(BaseModel):
     url: str = Field(..., min_length=4)
     max_pages: int = Field(default=12, ge=1, le=20)
+    force: bool = False
+
+
+class ResearchRequest(BaseModel):
+    url: str = Field(..., min_length=4)
+    topic: str = ""
+    max_pages: int = Field(default=8, ge=1, le=20)
     force: bool = False
 
 
@@ -79,4 +86,47 @@ def profile(
         raise HTTPException(
             status_code=502,
             detail=f"profile extraction failed: {type(exc).__name__}: {exc}",
+        ) from exc
+
+
+@app.post("/v1/research")
+def research(
+    body: ResearchRequest,
+    x_api_key: str | None = Header(default=None),
+) -> dict:
+    _check_token(x_api_key)
+    try:
+        result = extract_web_research_core(
+            body.url,
+            max_pages=body.max_pages,
+            topic=body.topic,
+            force=body.force,
+        )
+        profile = result.get("profile") or {}
+        print(
+            "[scrapegraph] "
+            + json.dumps(
+                {
+                    "mode": "research",
+                    "url": result.get("url"),
+                    "pages": result.get("pages"),
+                    "topic": profile.get("topic"),
+                    "summary": (profile.get("summary") or "")[:300],
+                    "key_facts": len(profile.get("key_facts", [])),
+                    "timeline": len(profile.get("timeline", [])),
+                    "statistics": len(profile.get("statistics", [])),
+                    "fallback": result.get("fallback"),
+                    "elapsed_ms": result.get("elapsed_ms"),
+                },
+                ensure_ascii=False,
+            ),
+            flush=True,
+        )
+        return result
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except Exception as exc:  # noqa: BLE001 - expose a bounded service error
+        raise HTTPException(
+            status_code=502,
+            detail=f"research extraction failed: {type(exc).__name__}: {exc}",
         ) from exc

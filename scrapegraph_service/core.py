@@ -15,7 +15,9 @@ from scrapegraphai.nodes import graph_iterator_node
 from config import graph_config, nim_model_name
 from discovery import discover_urls, normalize_base_url
 from prompt import PROMPT_VERSION, SITE_PROFILE_PROMPT
+from prompt_research import RESEARCH_PROMPT, RESEARCH_PROMPT_VERSION
 from schema import SiteProfile
+from schema_research import ResearchProfile
 
 logger = logging.getLogger(__name__)
 
@@ -144,6 +146,88 @@ def extract_site_profile_core(
         "pages": pages,
         "model": nim_model_name(),
         "prompt_version": PROMPT_VERSION,
+        "fallback": fallback,
+        "elapsed_ms": elapsed_ms,
+    }
+
+
+def extract_web_research_core(
+    url: str,
+    max_pages: int = 8,
+    topic: str = "",
+    force: bool = False,
+) -> dict:
+    """Discover pages for a topic/source and extract a ResearchProfile."""
+    started = time.monotonic()
+    base = normalize_base_url(url)
+    pages = discover_urls(base, max_pages=max_pages)
+    if not pages:
+        pages = [base]
+
+    prompt = RESEARCH_PROMPT.replace("{topic}", topic.strip() or "the topic")
+    warnings: list[str] = []
+    fallback = False
+    result: Any = None
+
+    try:
+        graph = SmartScraperMultiLiteGraph(
+            prompt=prompt,
+            source=pages,
+            config=graph_config(),
+            schema=ResearchProfile,
+        )
+        result = graph.run()
+    except Exception as exc:  # noqa: BLE001 - retry narrows the failure
+        logger.warning("multi-page research failed: %s", exc)
+        warnings.append(f"multi-page research failed: {exc}")
+
+        try:
+            graph = SmartScraperGraph(
+                prompt=prompt,
+                source=base,
+                config=graph_config(),
+                schema=ResearchProfile,
+            )
+            result = graph.run()
+            pages = [base]
+            fallback = True
+            warnings.append("fell back to the first source page")
+        except Exception as exc2:  # noqa: BLE001 - final fallback
+            logger.warning("single-page research failed: %s", exc2)
+            warnings.append(f"single-page research failed: {exc2}")
+
+            graph = SmartScraperGraph(
+                prompt=prompt,
+                source=base,
+                config=graph_config(),
+                schema=None,
+            )
+            result = graph.run()
+            pages = [base]
+            fallback = True
+            warnings.append("fell back to first-page JSON extraction")
+
+    research = ResearchProfile.model_validate(_coerce_profile(result)).model_dump()
+    for fact in research.get("key_facts", []):
+        fact["source_url"] = _absolute_source(fact.get("source_url", ""), base)
+    for event in research.get("timeline", []):
+        event["source_url"] = _absolute_source(event.get("source_url", ""), base)
+    for stat in research.get("statistics", []):
+        stat["source_url"] = _absolute_source(stat.get("source_url", ""), base)
+    research["sources"] = list(
+        dict.fromkeys([*research.get("sources", []), *pages])
+    )
+    research["uncertainties"] = list(
+        dict.fromkeys([*warnings, *research.get("uncertainties", [])])
+    )
+
+    elapsed_ms = round((time.monotonic() - started) * 1000)
+    return {
+        "url": base,
+        "profile": research,
+        "pages": pages,
+        "model": nim_model_name(),
+        "prompt_version": RESEARCH_PROMPT_VERSION,
         "fallback": fallback,
         "elapsed_ms": elapsed_ms,
     }

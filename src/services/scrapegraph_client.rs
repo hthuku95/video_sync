@@ -25,26 +25,8 @@ fn service_token() -> Option<String> {
         .filter(|s| !s.is_empty())
 }
 
-/// Extract a factual site profile from the private ScrapeGraphAI service.
-///
-/// `max_pages` is clamped by the Python service to 1..=20. `force` is accepted
-/// for future cache-bypass use; the Python service does not cache.
-pub async fn extract_site_profile(
-    url: &str,
-    max_pages: usize,
-    force: bool,
-) -> Result<Value, String> {
-    let url = url.trim();
-    if url.is_empty() {
-        return Err("url is required".to_string());
-    }
-
-    let endpoint = format!("{}/v1/profile", service_url());
-    let payload = serde_json::json!({
-        "url": url,
-        "max_pages": max_pages.clamp(1, 20),
-        "force": force,
-    });
+async fn post_json(path: &str, payload: Value) -> Result<Value, String> {
+    let endpoint = format!("{}{}", service_url(), path);
 
     let client = reqwest::Client::builder()
         .timeout(Duration::from_secs(REQUEST_TIMEOUT_SECS))
@@ -79,4 +61,53 @@ pub async fn extract_site_profile(
 
     serde_json::from_str::<Value>(&body)
         .map_err(|e| format!("scrapegraph returned invalid JSON: {e}"))
+}
+
+/// Extract a factual site profile from the private ScrapeGraphAI service.
+///
+/// `max_pages` is clamped by the Python service to 1..=20. `force` is accepted
+/// for future cache-bypass use; the Python service does not cache.
+pub async fn extract_site_profile(
+    url: &str,
+    max_pages: usize,
+    force: bool,
+) -> Result<Value, String> {
+    let url = url.trim();
+    if url.is_empty() {
+        return Err("url is required".to_string());
+    }
+
+    post_json(
+        "/v1/profile",
+        serde_json::json!({
+            "url": url,
+            "max_pages": max_pages.clamp(1, 20),
+            "force": force,
+        }),
+    )
+    .await
+}
+
+/// Extract a generic research brief for a topic or source URL.
+pub async fn extract_web_research(
+    url: &str,
+    topic: &str,
+    max_pages: usize,
+    force: bool,
+) -> Result<Value, String> {
+    let url = url.trim();
+    if url.is_empty() {
+        return Err("url is required".to_string());
+    }
+
+    post_json(
+        "/v1/research",
+        serde_json::json!({
+            "url": url,
+            "topic": topic.trim(),
+            "max_pages": max_pages.clamp(1, 20),
+            "force": force,
+        }),
+    )
+    .await
 }

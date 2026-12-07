@@ -1653,6 +1653,36 @@ impl ClaudeClient {
                 },
             },
             ClaudeTool {
+                name: "extract_web_research".to_string(),
+                description: "Extract a factual ResearchProfile for a topic or authoritative source URL via the ScrapeGraphAI private service. Returns topic, summary, key_facts, timeline, statistics, sources, and uncertainties. Use this FIRST for education/research tasks. Do not use browserbase_crawl_website; it is disabled for agent workflows.".to_string(),
+                input_schema: InputSchema {
+                    schema_type: "object".to_string(),
+                    properties: HashMap::from([
+                        ("url".to_string(), PropertyDefinition {
+                            prop_type: "string".to_string(),
+                            description: "Authoritative source URL (e.g. a Wikipedia or Britannica article)".to_string(),
+                            items: None,
+                        }),
+                        ("topic".to_string(), PropertyDefinition {
+                            prop_type: "string".to_string(),
+                            description: "What the research should focus on".to_string(),
+                            items: None,
+                        }),
+                        ("max_pages".to_string(), PropertyDefinition {
+                            prop_type: "number".to_string(),
+                            description: "Maximum priority pages to read (1-20, default: 8).".to_string(),
+                            items: None,
+                        }),
+                        ("force".to_string(), PropertyDefinition {
+                            prop_type: "boolean".to_string(),
+                            description: "Bypass any future cache (default: false).".to_string(),
+                            items: None,
+                        }),
+                    ]),
+                    required: vec!["url".to_string(), "topic".to_string()],
+                },
+            },
+            ClaudeTool {
                 name: "vectorize_crawled_content".to_string(),
                 description: "Store crawled website pages in Qdrant vector database for semantic search. Takes the feature_tag and pages array returned by browserbase_crawl_website, embeds each page with Gemini Embedding 2. After this, use search_crawled_content to find information across all pages.".to_string(),
                 input_schema: InputSchema {

@@ -56,10 +56,16 @@ Set these environment variables on the workflow service:
 | `SCRAPEGRAPH_TASK_TIMEOUT_SECS` | `900` |
 | `SCRAPEGRAPH_PAGE_CONCURRENCY` | `3` |
 
-The task slug becomes:
+The service exposes both modes:
+
+- `POST /v1/profile` → factual `SiteProfile` for a business/prospect site.
+- `POST /v1/research` → factual `ResearchProfile` for education/topic sources.
+
+The Workflow task slugs (if the workflow build is revived) are:
 
 ```text
 videosync-scrapegraph/extract_site_profile
+videosync-scrapegraph/extract_web_research
 ```
 
 Trigger from the Rust app:

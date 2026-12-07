@@ -1364,7 +1364,9 @@ Style: {style}
 These tools delegate to another agent — they will NOT produce the correct output for this Managed Campaign service, and in production they hung for 12+ hours. You MUST call the rendering tools directly yourself.
 
 ## STEP 0: UNDERSTAND THE PROSPECT — FACTUALITY CONTRACT
-Before making anything, call `extract_site_profile(url="{url}")` FIRST. It returns a compact SiteProfile with the prospect's name, tagline, description, category, audience, features, pricing, own CTA, social proof, contact channels, source URLs, and warnings.
+A verified `## Prospect Site Profile` may already be present in the brief below. If present, treat it as the authoritative fact source and do not re-crawl.
+
+Otherwise, call `extract_site_profile(url="{url}")` FIRST. It returns a compact SiteProfile with the prospect's name, tagline, description, category, audience, features, pricing, own CTA, social proof, contact channels, source URLs, and warnings.
 
 Use ONLY facts explicitly present in that profile:
 - The video is FOR the prospect. The subject is THEIR product, not ours.
@@ -1372,7 +1374,7 @@ Use ONLY facts explicitly present in that profile:
 - If the profile does not contain a fact, omit it. Do not guess, invent, or fill gaps with our service.
 - End with the prospect's own CTA text/URL from the profile.
 
-If `extract_site_profile` fails, call `browserbase_crawl_website(url="{url}")` as a fallback and treat that content as the only fact source. Do not substitute our offer when either source is thin.
+`browserbase_crawl_website` is disabled for agent workflows. If `extract_site_profile` fails and no profile was injected, report the failure and do not substitute our offer.
 
 Then use:
 - `hyperframes_capture(url="{url}")` for real screenshots and brand fonts/palette (STEP 0.5-0.7 below).
@@ -1501,11 +1503,11 @@ Style: {style}
 That tool delegates to another agent and will NOT produce the correct educational video. Render directly.
 
 ## STEP 0: RESEARCH THE TOPIC (do this FIRST — facts come from real sources)
-Before writing anything, research the topic using the web-crawling infrastructure:
-1. Identify 1-3 authoritative source URLs for the topic and call `browserbase_crawl_website(url=...)` on each. Construct canonical URLs directly (e.g. `https://en.wikipedia.org/wiki/<Topic>`, Britannica or Khan Academy for the niche). For History topics prefer Wikipedia + Britannica/World History Encyclopedia.
-2. Call `vectorize_crawled_content(feature_tag="<the response's feature_tag>", pages=<pages array>)` to store the research.
-3. Call `search_crawled_content(query="key facts: dates, names, numbers, causes, consequences", feature_tag="<tag>")` to pull what the lesson needs.
-4. GROUNDING RULE: every date, name, number, and factual claim in the script MUST come from this research (or be well-established common knowledge). Never invent specifics. If crawling fails entirely, say so in your plan and fall back to well-established knowledge — no fabricated specifics.
+ScrapeGraphAI is the default research layer. Before writing anything:
+1. Identify 1-3 authoritative source URLs for the topic and call `extract_web_research(url=..., topic="{brief}")` on each. Construct canonical URLs directly (e.g. `https://en.wikipedia.org/wiki/<Topic>`, Britannica or Khan Academy for the niche). For History topics prefer Wikipedia + Britannica/World History Encyclopedia.
+2. Use the returned ResearchProfile: summary, key_facts, timeline, statistics, sources, uncertainties. Every date, name, number, and factual claim in the script MUST come from that profile (or be well-established common knowledge).
+3. Never invent specifics. If research fails, say so in your plan and fall back only to well-established knowledge — no fabricated dates, names, or numbers.
+4. `browserbase_crawl_website` is disabled for agent workflows; do not call it.
 
 ## MANDATORY TOOL SEQUENCE (NARRATION-FIRST — DO NOT SKIP OR REORDER)
 1. generate_video_script(topic="{brief}", duration={duration_seconds}, style="{style}", tone="professional"). Split the lesson into {scene_count} scenes (≈20-25s each), one short narration line per scene. NARRATION DENSITY: for a scene of T seconds its narration must run ~T×0.6 seconds of speech (≈30-38 words per 15s scene). Target 70-85% speech coverage for the whole video — dense but breathable (leave the 0.35s line gaps, a beat after the hook, and a hold on the final CTA; never wall-to-wall talking). Hard floor: coverage below 60% is a quality failure. Each scene's plan MUST also name the HyperFrames features it will use (menu: VFX shaders, Slug kinetic typography, d3 charts, GSAP timelines, Lottie, audio-reactive motion, masks, CSS perspective/parallax) — the whole lesson must use at least 3 distinct features and no two consecutive scenes may use an identical feature set. Ground every factual claim in the Step 0 research.
@@ -1917,10 +1919,9 @@ Save your final video as .mp4 (landscape 16:9 recommended)"#,
         let brief = Self::truncate_brief(&input.brief, 400);
         format!(
             r#"## STEP 0: GROUND THE STORY IN THE REAL WEBSITE (do this FIRST)
-Before writing anything, call `extract_site_profile(url="{url}")` FIRST for the factual SiteProfile. If that fails, call `browserbase_crawl_website(url="{url}")` as a fallback and use that content as the only fact source; do not substitute our offer.
+Before writing anything, call `extract_site_profile(url="{url}")` FIRST for the factual SiteProfile. If it fails, report the failure and do not substitute our offer; `browserbase_crawl_website` is disabled for agent workflows.
 1. Use the SiteProfile's features, pricing, audience, and own CTA as the fact base.
-2. If you used the browserbase fallback, call `vectorize_crawled_content(feature_tag="<the response's feature_tag>", pages=<the pages array>)` and `search_crawled_content` for product/commercial facts.
-3. For brand visuals, call `hyperframes_capture(url="{url}")`.
+2. For brand visuals, call `hyperframes_capture(url="{url}")`.
 
 THE STORY CONTRACT:
 - The user asked for this story: "{brief}"
@@ -2288,8 +2289,8 @@ async fn generate_execution_plan(
     // service-level "never call Blender" rule.
     let tool_hints = match service_type {
         ServiceType::Clipping => "generate_clip_compilation (downloads + extracts + captions clips), kick_post_processing happens automatically; final artifacts are clip URLs",
-        ServiceType::LandingPage => "extract_site_profile (factual prospect facts FIRST; browserbase_crawl_website fallback), hyperframes_capture (real visuals), generate_video_script, generate_narration (audio-first timing), hyperframes_render, add_audio, review_video, submit_final_answer",
-        ServiceType::Education => "extract_site_profile (optional source facts), browserbase_crawl_website (research the topic from authoritative sources FIRST), vectorize_crawled_content, search_crawled_content, generate_video_script, generate_narration (audio-first timing), hyperframes_render (one per scene, full feature access), merge_videos, add_audio, review_video, submit_final_answer",
+        ServiceType::LandingPage => "extract_site_profile (factual prospect facts FIRST; a profile may already be injected), hyperframes_capture (real visuals), generate_video_script, generate_narration (audio-first timing), hyperframes_render, add_audio, review_video, submit_final_answer",
+        ServiceType::Education => "extract_web_research (authoritative topic facts FIRST), generate_video_script, generate_narration (audio-first timing), hyperframes_render (one per scene, full feature access), merge_videos, add_audio, review_video, submit_final_answer",
         // Tailored TOOL chains for the other narrative services (owner
         // directive Nov 13 2026): every plan must reflect how ITS video type
         // is built. Feature narrowing is NOT allowed — every hyperframes_render
@@ -2451,7 +2452,7 @@ fn canned_plan(service_type: ServiceType, delivery_id: Uuid) -> String {
             "submit_final_answer(audio files) -> delivered audio",
         ],
         ServiceType::LandingPage => &[
-            "extract_site_profile(source url) -> factual SiteProfile; browserbase_crawl_website -> fallback crawled facts",
+            "extract_site_profile(source url) -> factual SiteProfile (may be pre-injected)",
             "generate_video_script(facts, brief) -> scene plan",
             "generate_narration(scene lines) -> narration.mp3 + timeline",
             "hyperframes_render(scene compositions) -> visuals.mp4",
@@ -2460,8 +2461,7 @@ fn canned_plan(service_type: ServiceType, delivery_id: Uuid) -> String {
             "submit_final_answer(output.mp4) -> delivered video",
         ],
         ServiceType::Education => &[
-            "browserbase_crawl_website(topic source URLs) -> researched facts",
-            "vectorize_crawled_content + search_crawled_content -> grounded fact set",
+            "extract_web_research(topic source URLs) -> ResearchProfile facts",
             "generate_video_script(grounded facts, brief) -> scene plan",
             "generate_narration(scene lines) -> narration.mp3 + timeline",
             "hyperframes_render(scene compositions) -> visuals.mp4",

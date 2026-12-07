@@ -4886,11 +4886,48 @@ pub(crate) async fn create_prospect_sample_pack_core(
         extra["reference_image_url"] = json!(hero);
     }
 
-    // Landing-page facts are fetched by the agent via `extract_site_profile`
-    // (the ScrapeGraphAI private service). Do not pre-crawl with Browserbase
-    // here: billing is unreliable, and a raw 48 KB crawl bloats the workflow
-    // context. `hyperframes_capture` still provides the real visual tokens.
-    let scraped_site: Option<String> = None;
+    // ScrapeGraphAI is the default fact source. Pre-fetch the compact profile
+    // here so the agent receives verified facts in its initial context instead
+    // of choosing a crawler itself. Browserbase is not used for this.
+    let mut scraped_site: Option<String> = None;
+    let prefetch_profile = std::env::var("SITE_PROFILE_PREFETCH")
+        .map(|v| !(v == "0" || v.eq_ignore_ascii_case("false")))
+        .unwrap_or(true);
+    if prefetch_profile && service == "landing_page" && has_product_url {
+        match crate::services::scrapegraph_client::extract_site_profile(
+            &source_url, 8, false,
+        )
+        .await
+        {
+            Ok(value) => {
+                let profile = value
+                    .get("profile")
+                    .cloned()
+                    .unwrap_or_else(|| value.clone());
+                match serde_json::to_string_pretty(&profile) {
+                    Ok(pretty) => {
+                        scraped_site = Some(format!(
+                            "## Prospect Site Profile (verified facts; use only these)\n\n{pretty}"
+                        ));
+                        extra["site_profile"] = profile;
+                        tracing::info!(
+                            "✅ Prefetched ScrapeGraph profile for prospect {} ({})",
+                            id,
+                            source_url
+                        );
+                    }
+                    Err(e) => tracing::warn!(
+                        "ScrapeGraph profile serialization failed for {}: {e}",
+                        source_url
+                    ),
+                }
+            }
+            Err(e) => tracing::warn!(
+                "ScrapeGraph profile prefetch failed for {} (agent may retry): {e}",
+                source_url
+            ),
+        }
+    }
 
     let gig_type: String = if use_long_form_workflow {
         "long_form_video".to_string()
@@ -4969,7 +5006,11 @@ pub(crate) async fn create_prospect_sample_pack_core(
     };
 
     let scraped_context = scraped_site
-        .map(|s| format!("\n\n## Scraped Website Content\n{}\n\nUse the above website content to understand the product and its value proposition.", s))
+        .map(|s| {
+            format!(
+                "\n\n{s}\n\nUse only these verified facts about the prospect. Do not invent facts and do not mention VideoSync, our plans, pricing, or capabilities."
+            )
+        })
         .unwrap_or_default();
 
     let delivery_id_clone = delivery_id;
@@ -10985,7 +11026,7 @@ Bio: {lead_bio}
 Full pipeline (LLM-driven — you pick the exact order and tools):
 
 PHASE 1 — Understand the business:
-  - extract_site_profile({website_url}) FIRST to get the factual prospect SiteProfile (features, pricing, own CTA); browserbase_crawl_website is the fallback
+  - extract_site_profile({website_url}) FIRST to get the factual prospect SiteProfile (features, pricing, own CTA); browserbase_crawl_website is disabled for agent workflows
   - vectorize_crawled_content(feature_tag, pages) to store in Qdrant for semantic search
   - search_crawled_content(query="brand colors, features, product details", feature_tag) for specific info
 
