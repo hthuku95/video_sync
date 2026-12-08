@@ -103,22 +103,16 @@ def _normalize_email(raw: str) -> str:
 
 
 def discover_contact_pages(base_url: str, max_pages: int = 8) -> list[str]:
-    """Find homepage + known contact/about/team paths without a sitemap."""
+    """Find homepage + known contact/about/team paths without a sitemap.
+
+    Resolve redirects first: Product Hunt and similar links often point at the
+    real company site, and contact paths must be built on the final host.
+    """
     base = normalize_base_url(base_url)
-    origin = _origin(base)
     limit = max(1, min(int(max_pages), 12))
     candidates: list[str] = []
     seen: set[str] = set()
-
-    def add(value: str) -> None:
-        clean = _clean_url(value, base)
-        if clean and clean not in seen:
-            seen.add(clean)
-            candidates.append(clean)
-
-    add(base)
-    for path in CONTACT_PATHS[1:]:
-        add(f"{origin}{path}")
+    homepage_html: str | None = None
 
     try:
         with httpx.Client(
@@ -131,17 +125,37 @@ def discover_contact_pages(base_url: str, max_pages: int = 8) -> list[str]:
         ) as client:
             response = client.get(base)
             if response.status_code < 400:
-                soup = BeautifulSoup(response.text[:2_000_000], "html.parser")
-                for anchor in soup.find_all("a", href=True):
-                    href = str(anchor.get("href") or "")
-                    lower = href.lower()
-                    if any(
-                        word in lower
-                        for word in ("contact", "about", "team", "support", "partner", "imprint")
-                    ):
-                        add(href)
+                if str(response.url) != base:
+                    try:
+                        base = normalize_base_url(str(response.url))
+                    except ValueError:
+                        pass
+                homepage_html = response.text[:2_000_000]
     except Exception as exc:  # noqa: BLE001
         logger.info("contact discovery: homepage crawl failed: %s", exc)
+
+    origin = _origin(base)
+
+    def add(value: str) -> None:
+        clean = _clean_url(value, base)
+        if clean and clean not in seen:
+            seen.add(clean)
+            candidates.append(clean)
+
+    add(base)
+    for path in CONTACT_PATHS[1:]:
+        add(f"{origin}{path}")
+
+    if homepage_html:
+        soup = BeautifulSoup(homepage_html, "html.parser")
+        for anchor in soup.find_all("a", href=True):
+            href = str(anchor.get("href") or "")
+            lower = href.lower()
+            if any(
+                word in lower
+                for word in ("contact", "about", "team", "support", "partner", "imprint")
+            ):
+                add(urljoin(origin, href) if href.startswith("/") else href)
 
     return candidates[:limit]
 
