@@ -156,6 +156,18 @@ pub fn prospect_routes() -> Router {
             "/api/admin/outreach/replies",
             post(record_prospect_reply),
         )
+        .route(
+            "/api/admin/outreach/sequences",
+            get(list_sequences).post(create_sequence),
+        )
+        .route(
+            "/api/admin/outreach/sequences/:id",
+            patch(update_sequence),
+        )
+        .route(
+            "/api/admin/outreach/enrich-contacts-batch",
+            post(enrich_contacts_batch),
+        )
         .route("/api/admin/prospects/:id", delete(delete_prospect))
         .layer(axum::middleware::from_fn(admin_or_whitelisted_middleware))
         .layer(axum::middleware::from_fn(auth_middleware));
@@ -4024,6 +4036,35 @@ struct RecordReplyRequest {
     from_email: Option<String>,
     subject: Option<String>,
     body: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct SequenceStepInput {
+    step_number: i32,
+    delay_days: Option<i32>,
+    channel: Option<String>,
+    subject_template: Option<String>,
+    body_template: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct CreateSequenceRequest {
+    name: String,
+    service_type: Option<String>,
+    steps: Vec<SequenceStepInput>,
+}
+
+#[derive(Debug, Deserialize)]
+struct UpdateSequenceRequest {
+    name: Option<String>,
+    status: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct EnrichBatchRequest {
+    service_type: Option<String>,
+    limit: Option<i64>,
+    include_instagram: Option<bool>,
 }
 
 impl BulkSendEmailRequest {
@@ -12576,6 +12617,279 @@ async fn execute_search_dispatch(
     .await;
 }
 
+async fn list_sequences(
+    Extension(state): Extension<Arc<AppState>>,
+    Extension(claims): Extension<Claims>,
+) -> Result<Json<serde_json::Value>, (StatusCode, Json<ErrorResponse>)> {
+    require_outreach_admin(&claims)?;
+    let rows = sqlx::query(
+        "SELECT id, name, service_type, status, created_at \
+         FROM prospect_sequences ORDER BY created_at DESC LIMIT 200",
+    )
+    .fetch_all(&state.db_pool)
+    .await
+    .map_err(|e| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(ErrorResponse {
+                success: false,
+                message: e.to_string(),
+            }),
+        )
+    })?;
+
+    let mut out: Vec<serde_json::Value> = Vec::new();
+    for row in rows {
+        let id: Uuid = row.get("id");
+        let steps = sqlx::query(
+            "SELECT step_number, delay_days, channel, subject_template, body_template, active \
+             FROM prospect_sequence_steps WHERE sequence_id=$1 ORDER BY step_number",
+        )
+        .bind(id)
+        .fetch_all(&state.db_pool)
+        .await
+        .unwrap_or_default();
+        let steps_json: Vec<serde_json::Value> = steps
+            .iter()
+            .map(|step| {
+                json!({
+                    "step_number": step.get::<i32, _>("step_number"),
+                    "delay_days": step.get::<i32, _>("delay_days"),
+                    "channel": step.get::<String, _>("channel"),
+                    "subject_template": step.get::<Option<String>, _>("subject_template"),
+                    "body_template": step.get::<String, _>("body_template"),
+                    "active": step.get::<bool, _>("active"),
+                })
+            })
+            .collect();
+        out.push(json!({
+            "id": id,
+            "name": row.get::<String, _>("name"),
+            "service_type": row.get::<Option<String>, _>("service_type"),
+            "status": row.get::<String, _>("status"),
+            "created_at": row.get::<chrono::DateTime<chrono::Utc>, _>("created_at"),
+            "steps": steps_json,
+        }));
+    }
+    Ok(Json(json!({ "success": true, "sequences": out })))
+}
+
+async fn create_sequence(
+    Extension(state): Extension<Arc<AppState>>,
+    Extension(claims): Extension<Claims>,
+    Json(payload): Json<CreateSequenceRequest>,
+) -> Result<Json<serde_json::Value>, (StatusCode, Json<ErrorResponse>)> {
+    require_outreach_admin(&claims)?;
+    if payload.name.trim().is_empty() || payload.steps.is_empty() {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            Json(ErrorResponse {
+                success: false,
+                message: "name and at least one step are required".to_string(),
+            }),
+        ));
+    }
+
+    let mut tx = state.db_pool.begin().await.map_err(|e| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(ErrorResponse {
+                success: false,
+                message: e.to_string(),
+            }),
+        )
+    })?;
+    let sequence_id: Uuid = sqlx::query_scalar(
+        "INSERT INTO prospect_sequences (name, service_type, created_by) \
+         VALUES ($1, $2, $3) RETURNING id",
+    )
+    .bind(payload.name.trim())
+    .bind(payload.service_type.as_deref())
+    .bind(claims.sub.parse::<i32>().ok())
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(|e| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(ErrorResponse {
+                success: false,
+                message: e.to_string(),
+            }),
+        )
+    })?;
+
+    for step in &payload.steps {
+        if step.step_number < 1 || step.body_template.trim().is_empty() {
+            return Err((
+                StatusCode::BAD_REQUEST,
+                Json(ErrorResponse {
+                    success: false,
+                    message: "every step needs step_number >= 1 and a body_template".to_string(),
+                }),
+            ));
+        }
+        let channel = step.channel.as_deref().unwrap_or("email");
+        if !matches!(channel, "email" | "x_dm" | "instagram_dm" | "linkedin") {
+            return Err((
+                StatusCode::BAD_REQUEST,
+                Json(ErrorResponse {
+                    success: false,
+                    message: "invalid channel".to_string(),
+                }),
+            ));
+        }
+        sqlx::query(
+            "INSERT INTO prospect_sequence_steps \
+             (sequence_id, step_number, delay_days, channel, subject_template, body_template) \
+             VALUES ($1, $2, $3, $4, $5, $6)",
+        )
+        .bind(sequence_id)
+        .bind(step.step_number)
+        .bind(step.delay_days.unwrap_or(0).max(0))
+        .bind(channel)
+        .bind(step.subject_template.as_deref())
+        .bind(&step.body_template)
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| {
+            (
+                StatusCode::BAD_REQUEST,
+                Json(ErrorResponse {
+                    success: false,
+                    message: format!("step insert failed: {e}"),
+                }),
+            )
+        })?;
+    }
+    tx.commit().await.map_err(|e| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(ErrorResponse {
+                success: false,
+                message: e.to_string(),
+            }),
+        )
+    })?;
+
+    Ok(Json(json!({
+        "success": true,
+        "sequence_id": sequence_id,
+        "steps": payload.steps.len()
+    })))
+}
+
+async fn update_sequence(
+    Extension(state): Extension<Arc<AppState>>,
+    Extension(claims): Extension<Claims>,
+    Path(id): Path<Uuid>,
+    Json(payload): Json<UpdateSequenceRequest>,
+) -> Result<Json<serde_json::Value>, (StatusCode, Json<ErrorResponse>)> {
+    require_outreach_admin(&claims)?;
+    if let Some(status) = &payload.status {
+        if !matches!(status.as_str(), "active" | "paused" | "archived") {
+            return Err((
+                StatusCode::BAD_REQUEST,
+                Json(ErrorResponse {
+                    success: false,
+                    message: "status must be active, paused, or archived".to_string(),
+                }),
+            ));
+        }
+    }
+    sqlx::query(
+        "UPDATE prospect_sequences \
+         SET name=COALESCE($1, name), status=COALESCE($2, status), updated_at=NOW() \
+         WHERE id=$3",
+    )
+    .bind(payload.name)
+    .bind(payload.status)
+    .bind(id)
+    .execute(&state.db_pool)
+    .await
+    .map_err(|e| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(ErrorResponse {
+                success: false,
+                message: e.to_string(),
+            }),
+        )
+    })?;
+    Ok(Json(json!({ "success": true, "sequence_id": id })))
+}
+
+async fn enrich_contacts_batch(
+    Extension(state): Extension<Arc<AppState>>,
+    Extension(claims): Extension<Claims>,
+    Json(payload): Json<EnrichBatchRequest>,
+) -> Result<Json<serde_json::Value>, (StatusCode, Json<ErrorResponse>)> {
+    require_outreach_admin(&claims)?;
+    let limit = payload.limit.unwrap_or(5).clamp(1, 20);
+    let include_instagram = payload.include_instagram.unwrap_or(true);
+
+    let prospects: Vec<Uuid> = sqlx::query_scalar(
+        "SELECT id FROM prospects \
+         WHERE external_url ~* '^https?://' \
+           AND contact_enrichment->'scrapegraph' IS NULL \
+           AND ($1::text IS NULL OR service_type = $1) \
+         ORDER BY created_at DESC LIMIT $2",
+    )
+    .bind(payload.service_type.as_deref())
+    .bind(limit)
+    .fetch_all(&state.db_pool)
+    .await
+    .map_err(|e| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(ErrorResponse {
+                success: false,
+                message: e.to_string(),
+            }),
+        )
+    })?;
+
+    let mut errors: Vec<String> = Vec::new();
+    let mut enriched_prospects = 0usize;
+    for id in &prospects {
+        match crate::services::contact_enrichment::enrich_prospect(&state.db_pool, *id).await {
+            Ok(_) => enriched_prospects += 1,
+            Err(e) => errors.push(format!("prospect {id}: {e}")),
+        }
+    }
+
+    let mut enriched_leads = 0usize;
+    if include_instagram {
+        let leads: Vec<Uuid> = sqlx::query_scalar(
+            "SELECT id FROM instagram_leads \
+             WHERE external_url ~* '^https?://' \
+               AND contact_enrichment->'scrapegraph' IS NULL \
+               AND ($1::text IS NULL OR service_type = $1) \
+             ORDER BY created_at DESC LIMIT $2",
+        )
+        .bind(payload.service_type.as_deref())
+        .bind(limit)
+        .fetch_all(&state.db_pool)
+        .await
+        .unwrap_or_default();
+        for id in &leads {
+            match crate::services::contact_enrichment::enrich_instagram_lead(&state.db_pool, *id)
+                .await
+            {
+                Ok(_) => enriched_leads += 1,
+                Err(e) => errors.push(format!("lead {id}: {e}")),
+            }
+        }
+    }
+
+    Ok(Json(json!({
+        "success": true,
+        "prospects_attempted": prospects.len(),
+        "prospects_enriched": enriched_prospects,
+        "instagram_leads_enriched": enriched_leads,
+        "errors": errors,
+    })))
+}
+
 fn require_outreach_admin(claims: &Claims) -> Result<(), (StatusCode, Json<ErrorResponse>)> {
     if claims.is_superuser || claims.is_staff {
         Ok(())
@@ -12746,6 +13060,7 @@ async fn record_prospect_reply(
         payload.from_email.as_deref().unwrap_or(""),
         payload.subject.as_deref().unwrap_or(""),
         payload.body.as_deref().unwrap_or(""),
+        None,
     )
     .await
     .map_err(|e| {

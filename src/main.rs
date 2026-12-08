@@ -961,6 +961,7 @@ async fn main() {
         // .merge(handlers::manual_clipping::manual_clipping_routes())
         .merge(handlers::prospects::prospect_routes()) // 🎯 Prospect finder (admin)
         .merge(handlers::prospects::instagram_routes()) // 📸 Instagram leads (whitelisted content machine users only)
+        .merge(handlers::outreach_webhooks::outreach_webhook_routes()) // Email replies/events (secret-verified)
         .merge(handlers::referrals::referral_routes()) // 🔗 Referral codes + commissions for content machine users
         .merge(handlers::api_access::api_access_routes()) // 💳 Agency USDC license
         .merge(handlers::subscribe::subscribe_routes()) // 💳 Regular-user $20/mo paywall

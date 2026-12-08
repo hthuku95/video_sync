@@ -11,6 +11,7 @@ pub mod gig_templates; // 💼 Fiverr/PPH gig templates + sample generation
 pub mod health; // 🏥 Health check and monitoring endpoints
 pub mod jobs; // 🆕 Job control endpoints
 pub mod output;
+pub mod outreach_webhooks;
 pub mod paypal;
 pub mod prospects; // 🎯 Admin prospect finder
 pub mod referrals; // 🔗 Referral codes + commissions for content machine users

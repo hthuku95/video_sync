@@ -357,16 +357,32 @@ pub async fn record_reply(
     from_email: &str,
     subject: &str,
     body: &str,
+    provider_message_id: Option<&str>,
 ) -> Result<(), String> {
+    if let Some(message_id) = provider_message_id {
+        let exists: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM email_replies WHERE provider_message_id=$1)",
+        )
+        .bind(message_id)
+        .fetch_one(pool)
+        .await
+        .map_err(|e| format!("reply dedupe check failed: {e}"))?;
+        if exists {
+            return Ok(());
+        }
+    }
+
     sqlx::query(
-        "INSERT INTO email_replies (outbox_id, prospect_id, from_email, subject, body) \
-         VALUES ($1, $2, $3, $4, $5)",
+        "INSERT INTO email_replies \
+         (outbox_id, prospect_id, from_email, subject, body, provider_message_id) \
+         VALUES ($1, $2, $3, $4, $5, $6)",
     )
     .bind(outbox_id)
     .bind(prospect_id)
     .bind(from_email)
     .bind(subject)
     .bind(body)
+    .bind(provider_message_id)
     .execute(pool)
     .await
     .map_err(|e| format!("reply insert failed: {e}"))?;
@@ -398,15 +414,18 @@ pub async fn record_email_event(
     outbox_id: Option<Uuid>,
     prospect_id: Option<Uuid>,
     event_type: &str,
+    provider_message_id: Option<&str>,
     payload: serde_json::Value,
 ) -> Result<(), String> {
     sqlx::query(
-        "INSERT INTO email_events (outbox_id, prospect_id, event_type, payload) \
-         VALUES ($1, $2, $3, $4)",
+        "INSERT INTO email_events \
+         (outbox_id, prospect_id, event_type, provider_message_id, payload) \
+         VALUES ($1, $2, $3, $4, $5)",
     )
     .bind(outbox_id)
     .bind(prospect_id)
     .bind(event_type)
+    .bind(provider_message_id)
     .bind(payload)
     .execute(pool)
     .await
