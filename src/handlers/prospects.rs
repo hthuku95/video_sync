@@ -27,7 +27,9 @@ pub fn prospect_routes() -> Router {
     // localStorage and call the /api/* endpoints below. Putting middleware
     // here would reject every navigation because browsers don't send
     // `Authorization` headers on `<a href>` or address-bar loads.
-    let public_page = Router::new().route("/admin/prospect-finder", get(prospect_finder_page));
+    let public_page = Router::new()
+        .route("/admin/prospect-finder", get(prospect_finder_page))
+        .route("/admin/outreach", get(outreach_review_page));
 
     // Admin-only API routes (staff/superuser only — search, LinkedIn, Telegram, etc.)
     let admin_only = Router::new()
@@ -165,6 +167,10 @@ pub fn prospect_routes() -> Router {
             patch(update_sequence),
         )
         .route(
+            "/api/admin/outreach/sequences/:id/enroll",
+            post(enroll_sequence),
+        )
+        .route(
             "/api/admin/outreach/enrich-contacts-batch",
             post(enrich_contacts_batch),
         )
@@ -290,6 +296,10 @@ struct UpdateProspectRequest {
 
 async fn prospect_finder_page() -> Html<String> {
     Html(PROSPECT_FINDER_HTML.to_string())
+}
+
+async fn outreach_review_page() -> Html<String> {
+    Html(OUTREACH_REVIEW_HTML.to_string())
 }
 
 async fn create_prospect_agent_run(
@@ -4067,6 +4077,11 @@ struct EnrichBatchRequest {
     include_instagram: Option<bool>,
 }
 
+#[derive(Debug, Deserialize)]
+struct EnrollSequenceRequest {
+    prospect_ids: Vec<Uuid>,
+}
+
 impl BulkSendEmailRequest {
     fn include_contacted(&self) -> bool {
         self.include_contacted.unwrap_or(false)
@@ -5421,6 +5436,45 @@ async fn send_prospect_email_handler(
 // ============================================================================
 // SSR HTML
 // ============================================================================
+
+const OUTREACH_REVIEW_HTML: &str = r###"<!DOCTYPE html>
+<html lang="en"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Outreach Review</title>
+<style>
+body{font-family:Inter,system-ui,sans-serif;background:#0f1117;color:#e7e9ee;margin:0;padding:28px}
+h1{font-size:22px;margin:0 0 16px}.muted{color:#98a2b3;font-size:13px}
+.grid{display:grid;grid-template-columns:1fr 1fr;gap:20px}@media(max-width:900px){.grid{grid-template-columns:1fr}}
+.card{background:#171a23;border:1px solid #2a3040;border-radius:12px;padding:16px;overflow:auto}
+table{width:100%;border-collapse:collapse;font-size:12px}th,td{text-align:left;padding:8px;border-bottom:1px solid #252c3a}
+th{color:#98a2b3;font-weight:600}.pill{padding:2px 8px;border-radius:99px;background:#243047;color:#b9c7ff;font-size:11px}
+button{background:#4457ff;color:#fff;border:0;border-radius:7px;padding:6px 10px;cursor:pointer;font-size:11px}
+button:disabled{opacity:.45;cursor:default}#status{color:#98a2b3;font-size:12px;margin-bottom:12px}
+</style></head><body>
+<h1>Outreach Outbox</h1><div class="muted">Review sequence steps, approve them, and inspect suppressions.</div>
+<div id="status" style="margin-top:14px">Loading…</div>
+<div class="grid">
+  <div class="card"><h2 style="font-size:15px;margin:0 0 10px">Outbox steps</h2><table><thead><tr><th>Prospect</th><th>Step</th><th>Status</th><th>Scheduled</th><th></th></tr></thead><tbody id="outbox"></tbody></table></div>
+  <div class="card"><h2 style="font-size:15px;margin:0 0 10px">Sequences</h2><table><thead><tr><th>Name</th><th>Service</th><th>Status</th><th>Steps</th></tr></thead><tbody id="sequences"></tbody></table>
+  <h2 style="font-size:15px;margin:18px 0 10px">Suppressions</h2><table><thead><tr><th>Email</th><th>Reason</th><th>Source</th></tr></thead><tbody id="suppressions"></tbody></table></div>
+</div>
+<script>
+const token = localStorage.getItem('auth_token') || localStorage.getItem('admin_token') || localStorage.getItem('authToken');
+const headers = {'Content-Type':'application/json','Authorization':'Bearer '+(token||'')};
+async function api(path, opts={}) { const r=await fetch(path,{...opts,headers}); if(!r.ok) throw new Error((await r.text()).slice(0,300)); return r.json(); }
+function esc(v){return String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));}
+async function load(){
+  const status=document.getElementById('status');
+  try{
+    const [box,seqs,sup]=await Promise.all([api('/api/admin/outreach/outbox?limit=200'),api('/api/admin/outreach/sequences'),api('/api/admin/outreach/suppressions')]);
+    document.getElementById('outbox').innerHTML=(box.outbox||[]).map(r=>`<tr><td>${esc(r.prospect_id).slice(0,8)}</td><td>${esc(r.step_number)}</td><td><span class="pill">${esc(r.status)}</span></td><td>${esc(r.scheduled_for||'')}</td><td>${r.status==='pending_review'?`<button onclick="approve('${esc(r.id)}',this)">Approve</button>`:''}</td></tr>`).join('')||'<tr><td colspan="5" class="muted">No outbox steps</td></tr>';
+    document.getElementById('sequences').innerHTML=(seqs.sequences||[]).map(s=>`<tr><td>${esc(s.name)}</td><td>${esc(s.service_type||'—')}</td><td>${esc(s.status)}</td><td>${esc((s.steps||[]).length)}</td></tr>`).join('')||'<tr><td colspan="4" class="muted">No sequences</td></tr>';
+    document.getElementById('suppressions').innerHTML=(sup.suppressions||[]).map(s=>`<tr><td>${esc(s.email)}</td><td>${esc(s.reason)}</td><td>${esc(s.source||'')}</td></tr>`).join('')||'<tr><td colspan="3" class="muted">No suppressions</td></tr>';
+    status.textContent = `Outbox ${box.outbox?.length||0} · Sequences ${seqs.sequences?.length||0} · Suppressions ${sup.suppressions?.length||0}`;
+  }catch(e){status.textContent='Error: '+e.message;}
+}
+async function approve(id,btn){btn.disabled=true;try{await api('/api/admin/outreach/outbox/'+encodeURIComponent(id)+'/approve',{method:'POST',body:'{}'});await load();}catch(e){btn.disabled=false;document.getElementById('status').textContent='Error: '+e.message;}}
+load();
+</script></body></html>"###;
 
 const PROSPECT_FINDER_HTML: &str = r###"<!DOCTYPE html>
 <html lang="en">
@@ -12775,6 +12829,167 @@ async fn create_sequence(
         "success": true,
         "sequence_id": sequence_id,
         "steps": payload.steps.len()
+    })))
+}
+
+async fn enroll_sequence(
+    Extension(state): Extension<Arc<AppState>>,
+    Extension(claims): Extension<Claims>,
+    Path(id): Path<Uuid>,
+    Json(payload): Json<EnrollSequenceRequest>,
+) -> Result<Json<serde_json::Value>, (StatusCode, Json<ErrorResponse>)> {
+    require_outreach_admin(&claims)?;
+    if payload.prospect_ids.is_empty() {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            Json(ErrorResponse {
+                success: false,
+                message: "prospect_ids is required".to_string(),
+            }),
+        ));
+    }
+
+    let sequence_status: Option<String> = sqlx::query_scalar(
+        "SELECT status FROM prospect_sequences WHERE id=$1",
+    )
+    .bind(id)
+    .fetch_optional(&state.db_pool)
+    .await
+    .map_err(|e| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(ErrorResponse {
+                success: false,
+                message: e.to_string(),
+            }),
+        )
+    })?;
+    if sequence_status.as_deref() != Some("active") {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            Json(ErrorResponse {
+                success: false,
+                message: "sequence is not active".to_string(),
+            }),
+        ));
+    }
+
+    let steps = sqlx::query(
+        "SELECT step_number, delay_days, channel \
+         FROM prospect_sequence_steps \
+         WHERE sequence_id=$1 AND active=true ORDER BY step_number",
+    )
+    .bind(id)
+    .fetch_all(&state.db_pool)
+    .await
+    .map_err(|e| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(ErrorResponse {
+                success: false,
+                message: e.to_string(),
+            }),
+        )
+    })?;
+    if steps.is_empty() {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            Json(ErrorResponse {
+                success: false,
+                message: "sequence has no active steps".to_string(),
+            }),
+        ));
+    }
+
+    let mut enrolled_steps = 0u64;
+    let mut skipped_prospects = 0u64;
+    for prospect_id in &payload.prospect_ids {
+        let row = sqlx::query(
+            "SELECT business_email, email, contact_status, contact_enrichment \
+             FROM prospects WHERE id=$1",
+        )
+        .bind(prospect_id)
+        .fetch_optional(&state.db_pool)
+        .await
+        .map_err(|e| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(ErrorResponse {
+                    success: false,
+                    message: e.to_string(),
+                }),
+            )
+        })?;
+        let Some(row) = row else {
+            skipped_prospects += 1;
+            continue;
+        };
+        let email = row
+            .get::<Option<String>, _>("business_email")
+            .filter(|value| !value.trim().is_empty())
+            .or_else(|| {
+                row.get::<Option<String>, _>("email")
+                    .filter(|value| !value.trim().is_empty())
+            });
+        let Some(email) = email else {
+            skipped_prospects += 1;
+            continue;
+        };
+        if !crate::services::email_quality::classify_email(&email).is_sendable() {
+            skipped_prospects += 1;
+            continue;
+        }
+        let contact_status = row
+            .get::<Option<String>, _>("contact_status")
+            .unwrap_or_default();
+        let competitor = row
+            .get::<Option<serde_json::Value>, _>("contact_enrichment")
+            .and_then(|value| value.get("competitor").and_then(|v| v.as_bool()))
+            .unwrap_or(false);
+        if matches!(contact_status.as_str(), "skipped" | "replied" | "opted_out")
+            || competitor
+        {
+            skipped_prospects += 1;
+            continue;
+        }
+
+        let mut cumulative_days = 0i32;
+        for step in &steps {
+            cumulative_days += step.get::<i32, _>("delay_days").max(0);
+            let channel: String = step.get("channel");
+            let inserted = sqlx::query(
+                "INSERT INTO prospect_outbox \
+                 (batch_id, prospect_id, sequence_id, step_number, channel, recipient_email, status, scheduled_for) \
+                 VALUES ($1, $2, $1, $3, $4, $5, 'pending_review', NOW() + make_interval(days => $6)) \
+                 ON CONFLICT (batch_id, prospect_id, step_number) DO NOTHING",
+            )
+            .bind(id)
+            .bind(prospect_id)
+            .bind(step.get::<i32, _>("step_number"))
+            .bind(channel)
+            .bind(&email)
+            .bind(cumulative_days)
+            .execute(&state.db_pool)
+            .await
+            .map_err(|e| {
+                (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    Json(ErrorResponse {
+                        success: false,
+                        message: format!("outbox enrollment failed: {e}"),
+                    }),
+                )
+            })?;
+            enrolled_steps += inserted.rows_affected();
+        }
+    }
+
+    Ok(Json(json!({
+        "success": true,
+        "sequence_id": id,
+        "prospects": payload.prospect_ids.len(),
+        "enrolled_steps": enrolled_steps,
+        "skipped_prospects": skipped_prospects,
     })))
 }
 

@@ -19,6 +19,7 @@ pub mod monetization;
 pub mod music_bed;
 pub mod music_provider;
 pub mod output_video;
+pub mod outbox_sender;
 pub mod outreach_outbox;
 pub mod pipeline_worker;
 pub mod redis_pubsub;

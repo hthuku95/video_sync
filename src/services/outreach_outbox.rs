@@ -267,6 +267,66 @@ pub async fn prepare_send(
     })
 }
 
+/// Recipient-level checks shared by the scheduled sender.
+/// Returns Some(reason) when the send must be blocked.
+pub async fn check_recipient(
+    pool: &PgPool,
+    prospect_id: Uuid,
+    email: &str,
+) -> Result<Option<String>, String> {
+    let email = normalize_email(email);
+    if email.is_empty() {
+        return Ok(Some("recipient email is empty".to_string()));
+    }
+    let quality = email_quality::classify_email(&email);
+    if !quality.is_sendable() {
+        return Ok(Some(format!("email_quality: {}", quality.as_str())));
+    }
+    if let Some(reason) = sqlx::query_scalar::<_, String>(
+        "SELECT reason FROM outreach_suppressions WHERE lower(email)=lower($1) LIMIT 1",
+    )
+    .bind(&email)
+    .fetch_optional(pool)
+    .await
+    .map_err(|e| format!("suppression check failed: {e}"))?
+    {
+        return Ok(Some(format!("suppressed: {reason}")));
+    }
+    let has_reply: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM email_replies WHERE prospect_id=$1 LIMIT 1)",
+    )
+    .bind(prospect_id)
+    .fetch_one(pool)
+    .await
+    .map_err(|e| format!("reply check failed: {e}"))?;
+    if has_reply {
+        return Ok(Some("prospect has already replied".to_string()));
+    }
+    let row: Option<(Option<String>, Option<serde_json::Value>)> = sqlx::query_as(
+        "SELECT contact_status, contact_enrichment FROM prospects WHERE id=$1",
+    )
+    .bind(prospect_id)
+    .fetch_optional(pool)
+    .await
+    .map_err(|e| format!("prospect check failed: {e}"))?;
+    let Some((status, enrichment)) = row else {
+        return Ok(Some("prospect not found".to_string()));
+    };
+    let status = status.unwrap_or_default();
+    if matches!(status.as_str(), "skipped" | "replied" | "opted_out") {
+        return Ok(Some(format!("prospect contact_status is {status}")));
+    }
+    let competitor = enrichment
+        .as_ref()
+        .and_then(|value| value.get("competitor"))
+        .and_then(|value| value.as_bool())
+        .unwrap_or(false);
+    if competitor {
+        return Ok(Some("prospect is a competitor".to_string()));
+    }
+    Ok(None)
+}
+
 pub async fn mark_sending(pool: &PgPool, outbox_id: Uuid) -> Result<(), String> {
     sqlx::query(
         "UPDATE prospect_outbox SET status='sending', error_message=NULL, \

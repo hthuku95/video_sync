@@ -32,13 +32,26 @@ pub async fn run_outreach_batch_worker(state: Arc<AppState>) {
         POLL_SECS
     );
     loop {
+        let outbox_worked = if crate::services::outbox_sender::outbox_sender_enabled() {
+            match crate::services::outbox_sender::process_due_outbox(&state).await {
+                Ok(worked) => worked,
+                Err(e) => {
+                    tracing::warn!("outbox sender iteration error: {e}");
+                    false
+                }
+            }
+        } else {
+            false
+        };
+
         match process_one_item(&state).await {
             Ok(true) => {
                 // Work happened — short tick so batches drain briskly.
                 tokio::time::sleep(std::time::Duration::from_secs(10)).await;
             }
             Ok(false) => {
-                tokio::time::sleep(std::time::Duration::from_secs(POLL_SECS)).await;
+                let secs = if outbox_worked { 10 } else { POLL_SECS };
+                tokio::time::sleep(std::time::Duration::from_secs(secs)).await;
             }
             Err(e) => {
                 tracing::warn!("outreach batch worker iteration error: {e}");
