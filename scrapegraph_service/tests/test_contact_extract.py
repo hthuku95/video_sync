@@ -16,6 +16,7 @@ def test_extracts_emails_socials_and_form():
       <p>Sales: sales@acme.example</p>
       <a href="https://instagram.com/acmehq">Instagram</a>
       <a href="https://x.com/acmehq">X</a>
+      <a href="https://twitter.com/someone/status/123">Tweet</a>
       <a href="https://www.linkedin.com/company/acme">LinkedIn</a>
       <form action="/contact"></form>
     </body></html>
@@ -26,6 +27,7 @@ def test_extracts_emails_socials_and_form():
     social_keys = {(s["platform"], s["handle"]) for s in found["socials"]}
     assert ("instagram", "acmehq") in social_keys
     assert ("x", "acmehq") in social_keys
+    assert ("x", "someone") not in social_keys
     assert ("linkedin", "acme") in social_keys
     assert "https://acme.example/contact" in found["contact_forms"]
 

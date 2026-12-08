@@ -185,6 +185,8 @@ def extract_from_html(html: str, source_url: str) -> dict:
     for anchor in soup.find_all("a", href=True):
         href = str(anchor.get("href") or "")
         absolute = _clean_url(href, source_url) or urljoin(source_url, href)
+        parsed = urlparse(absolute)
+        segments = [segment for segment in parsed.path.split("/") if segment]
         for platform, pattern in SOCIAL_PATTERNS.items():
             match = pattern.search(absolute)
             if not match:
@@ -192,6 +194,21 @@ def extract_from_html(html: str, source_url: str) -> dict:
             handle = match.group(1).strip("/")
             normalized = handle.lower()
             if normalized in SOCIAL_SKIP.get(platform, set()):
+                continue
+            # Profile URLs only. A tweet/post URL is not the company's profile.
+            if platform in {"x", "twitter"} and len(segments) != 1:
+                continue
+            if platform == "instagram" and len(segments) != 1:
+                continue
+            if platform == "tiktok" and (
+                len(segments) != 1 or not segments[0].startswith("@")
+            ):
+                continue
+            if platform == "linkedin" and (
+                len(segments) != 2 or segments[0] not in {"in", "company"}
+            ):
+                continue
+            if platform == "facebook" and len(segments) != 1:
                 continue
             key = f"{platform}:{normalized}"
             if key in seen_socials:
