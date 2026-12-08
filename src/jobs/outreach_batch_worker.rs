@@ -378,6 +378,38 @@ async fn send_email_for_item(
         maybe_complete_batch(state, batch_id).await;
         return Ok(true);
     };
+    let decision = match crate::services::outreach_outbox::prepare_send(
+        &state.db_pool,
+        Some(batch_id),
+        prospect_id,
+        prospect_email,
+        true,
+    )
+    .await
+    {
+        Ok(decision) => decision,
+        Err(e) => {
+            mark_item(state, item_id, "email_failed", Some(&e)).await;
+            return Ok(true);
+        }
+    };
+    if !decision.allowed {
+        mark_item(
+            state,
+            item_id,
+            "skipped",
+            Some(&format!("send gate: {}", decision.reason)),
+        )
+        .await;
+        maybe_complete_batch(state, batch_id).await;
+        return Ok(true);
+    }
+    let outbox_id = decision.outbox_id;
+    if let Err(e) = crate::services::outreach_outbox::mark_sending(&state.db_pool, outbox_id).await {
+        mark_item(state, item_id, "email_failed", Some(&e)).await;
+        return Ok(true);
+    }
+
     match crate::services::email_service::send_prospect_email(
         &state.db_pool,
         prospect_email,
@@ -388,10 +420,18 @@ async fn send_email_for_item(
     .await
     {
         Ok((_mid, log_id)) => {
+            let _ = crate::services::outreach_outbox::mark_sent(
+                &state.db_pool,
+                outbox_id,
+                &_mid,
+                Some(log_id),
+            )
+            .await;
             sqlx::query(
-                "UPDATE prospect_outreach_items SET status='email_sent', email_log_id=$1, updated_at=NOW() WHERE id=$2",
+                "UPDATE prospect_outreach_items SET status='email_sent', email_log_id=$1, outbox_id=$2, updated_at=NOW() WHERE id=$3",
             )
             .bind(log_id)
+            .bind(outbox_id)
             .bind(item_id)
             .execute(&state.db_pool)
             .await
@@ -412,6 +452,12 @@ async fn send_email_for_item(
             maybe_complete_batch(state, batch_id).await;
         }
         Err(e) => {
+            let _ = crate::services::outreach_outbox::mark_failed(
+                &state.db_pool,
+                outbox_id,
+                &e,
+            )
+            .await;
             let new_attempts = attempts + 1;
             let next_status = if new_attempts >= MAX_ATTEMPTS {
                 "email_failed"

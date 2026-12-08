@@ -139,6 +139,19 @@ pub fn prospect_routes() -> Router {
             "/api/admin/prospects/outreach-batches/:id",
             get(outreach_batch_status),
         )
+        .route(
+            "/api/admin/outreach/suppressions",
+            get(list_outreach_suppressions).post(create_outreach_suppression),
+        )
+        .route("/api/admin/outreach/outbox", get(list_prospect_outbox))
+        .route(
+            "/api/admin/outreach/outbox/:id/approve",
+            post(approve_prospect_outbox),
+        )
+        .route(
+            "/api/admin/outreach/replies",
+            post(record_prospect_reply),
+        )
         .route("/api/admin/prospects/:id", delete(delete_prospect))
         .layer(axum::middleware::from_fn(admin_or_whitelisted_middleware))
         .layer(axum::middleware::from_fn(auth_middleware));
@@ -3982,6 +3995,29 @@ struct BulkSendEmailRequest {
     mode: Option<String>,
 }
 
+#[derive(Debug, Deserialize)]
+struct CreateSuppressionRequest {
+    email: String,
+    reason: Option<String>,
+    source: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct OutboxQuery {
+    batch_id: Option<Uuid>,
+    status: Option<String>,
+    limit: Option<i64>,
+}
+
+#[derive(Debug, Deserialize)]
+struct RecordReplyRequest {
+    outbox_id: Option<Uuid>,
+    prospect_id: Uuid,
+    from_email: Option<String>,
+    subject: Option<String>,
+    body: Option<String>,
+}
+
 impl BulkSendEmailRequest {
     fn include_contacted(&self) -> bool {
         self.include_contacted.unwrap_or(false)
@@ -5202,6 +5238,45 @@ async fn send_prospect_email_handler(
         }
     };
 
+    let decision = crate::services::outreach_outbox::prepare_send(
+        &state.db_pool,
+        None,
+        id,
+        &to_email,
+        true,
+    )
+    .await
+    .map_err(|e| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(ErrorResponse {
+                success: false,
+                message: format!("Send gate failed: {e}"),
+            }),
+        )
+    })?;
+    if !decision.allowed {
+        return Err((
+            StatusCode::CONFLICT,
+            Json(ErrorResponse {
+                success: false,
+                message: format!("Send blocked: {}", decision.reason),
+            }),
+        ));
+    }
+    let outbox_id = decision.outbox_id;
+    crate::services::outreach_outbox::mark_sending(&state.db_pool, outbox_id)
+        .await
+        .map_err(|e| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(ErrorResponse {
+                    success: false,
+                    message: e,
+                }),
+            )
+        })?;
+
     match crate::services::email_service::send_prospect_email(
         &state.db_pool,
         &to_email,
@@ -5212,6 +5287,13 @@ async fn send_prospect_email_handler(
     .await
     {
         Ok((message_id, log_id)) => {
+            let _ = crate::services::outreach_outbox::mark_sent(
+                &state.db_pool,
+                outbox_id,
+                &message_id,
+                Some(log_id),
+            )
+            .await;
             let _ = sqlx::query(
                 "UPDATE prospects SET contact_status='contacted', updated_at=NOW() WHERE id=$1",
             )
@@ -5223,18 +5305,27 @@ async fn send_prospect_email_handler(
                 "success": true,
                 "message_id": message_id,
                 "log_id": log_id,
+                "outbox_id": outbox_id,
                 "to": to_email,
                 "prospect_name": display_name,
-                "message": "Email sent via AWS SES. Prospect marked as contacted."
+                "message": "Email sent. Prospect marked as contacted."
             })))
         }
-        Err(e) => Err((
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(ErrorResponse {
-                success: false,
-                message: format!("Failed to send email: {e}"),
-            }),
-        )),
+        Err(e) => {
+            let _ = crate::services::outreach_outbox::mark_failed(
+                &state.db_pool,
+                outbox_id,
+                &e,
+            )
+            .await;
+            Err((
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(ErrorResponse {
+                    success: false,
+                    message: format!("Failed to send email: {e}"),
+                }),
+            ))
+        }
     }
 }
 
@@ -12395,6 +12486,190 @@ async fn execute_search_dispatch(
         None,
     )
     .await;
+}
+
+fn require_outreach_admin(claims: &Claims) -> Result<(), (StatusCode, Json<ErrorResponse>)> {
+    if claims.is_superuser || claims.is_staff {
+        Ok(())
+    } else {
+        Err((
+            StatusCode::FORBIDDEN,
+            Json(ErrorResponse {
+                success: false,
+                message: "Admin access is required for outbox management.".to_string(),
+            }),
+        ))
+    }
+}
+
+async fn list_outreach_suppressions(
+    Extension(state): Extension<Arc<AppState>>,
+    Extension(claims): Extension<Claims>,
+) -> Result<Json<serde_json::Value>, (StatusCode, Json<ErrorResponse>)> {
+    require_outreach_admin(&claims)?;
+    let rows = sqlx::query(
+        "SELECT id, email, reason, source, prospect_id, created_at \
+         FROM outreach_suppressions ORDER BY created_at DESC LIMIT 500",
+    )
+    .fetch_all(&state.db_pool)
+    .await
+    .map_err(|e| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(ErrorResponse {
+                success: false,
+                message: e.to_string(),
+            }),
+        )
+    })?;
+
+    let out: Vec<serde_json::Value> = rows
+        .iter()
+        .map(|row| {
+            json!({
+                "id": row.get::<Uuid, _>("id"),
+                "email": row.get::<String, _>("email"),
+                "reason": row.get::<String, _>("reason"),
+                "source": row.get::<Option<String>, _>("source"),
+                "prospect_id": row.get::<Option<Uuid>, _>("prospect_id"),
+                "created_at": row.get::<chrono::DateTime<chrono::Utc>, _>("created_at"),
+            })
+        })
+        .collect();
+    Ok(Json(json!({ "success": true, "suppressions": out })))
+}
+
+async fn create_outreach_suppression(
+    Extension(state): Extension<Arc<AppState>>,
+    Extension(claims): Extension<Claims>,
+    Json(payload): Json<CreateSuppressionRequest>,
+) -> Result<Json<serde_json::Value>, (StatusCode, Json<ErrorResponse>)> {
+    require_outreach_admin(&claims)?;
+    let reason = payload.reason.unwrap_or_else(|| "manual".to_string());
+    if !matches!(reason.as_str(), "opt_out" | "bounce" | "complaint" | "manual") {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            Json(ErrorResponse {
+                success: false,
+                message: "reason must be opt_out, bounce, complaint, or manual".to_string(),
+            }),
+        ));
+    }
+    crate::services::outreach_outbox::add_suppression(
+        &state.db_pool,
+        &payload.email,
+        &reason,
+        payload.source.as_deref().unwrap_or("admin"),
+        None,
+    )
+    .await
+    .map_err(|e| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(ErrorResponse {
+                success: false,
+                message: e,
+            }),
+        )
+    })?;
+    Ok(Json(json!({ "success": true, "email": payload.email, "reason": reason })))
+}
+
+async fn list_prospect_outbox(
+    Extension(state): Extension<Arc<AppState>>,
+    Extension(claims): Extension<Claims>,
+    Query(query): Query<OutboxQuery>,
+) -> Result<Json<serde_json::Value>, (StatusCode, Json<ErrorResponse>)> {
+    require_outreach_admin(&claims)?;
+    let limit = query.limit.unwrap_or(200).clamp(1, 1000);
+    let rows = sqlx::query(
+        "SELECT id, batch_id, prospect_id, step_number, status, recipient_email, \
+                scheduled_for, sent_at, error_message, created_at \
+         FROM prospect_outbox \
+         WHERE ($1::uuid IS NULL OR batch_id = $1) \
+           AND ($2::text IS NULL OR status = $2) \
+         ORDER BY created_at DESC LIMIT $3",
+    )
+    .bind(query.batch_id)
+    .bind(query.status)
+    .bind(limit)
+    .fetch_all(&state.db_pool)
+    .await
+    .map_err(|e| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(ErrorResponse {
+                success: false,
+                message: e.to_string(),
+            }),
+        )
+    })?;
+
+    let out: Vec<serde_json::Value> = rows
+        .iter()
+        .map(|row| {
+            json!({
+                "id": row.get::<Uuid, _>("id"),
+                "batch_id": row.get::<Uuid, _>("batch_id"),
+                "prospect_id": row.get::<Uuid, _>("prospect_id"),
+                "step_number": row.get::<i32, _>("step_number"),
+                "status": row.get::<String, _>("status"),
+                "recipient_email": row.get::<Option<String>, _>("recipient_email"),
+                "scheduled_for": row.get::<Option<chrono::DateTime<chrono::Utc>>, _>("scheduled_for"),
+                "sent_at": row.get::<Option<chrono::DateTime<chrono::Utc>>, _>("sent_at"),
+                "error_message": row.get::<Option<String>, _>("error_message"),
+                "created_at": row.get::<chrono::DateTime<chrono::Utc>, _>("created_at"),
+            })
+        })
+        .collect();
+    Ok(Json(json!({ "success": true, "outbox": out })))
+}
+
+async fn approve_prospect_outbox(
+    Extension(state): Extension<Arc<AppState>>,
+    Extension(claims): Extension<Claims>,
+    Path(id): Path<Uuid>,
+) -> Result<Json<serde_json::Value>, (StatusCode, Json<ErrorResponse>)> {
+    require_outreach_admin(&claims)?;
+    crate::services::outreach_outbox::approve(&state.db_pool, id)
+        .await
+        .map_err(|e| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(ErrorResponse {
+                    success: false,
+                    message: e,
+                }),
+            )
+        })?;
+    Ok(Json(json!({ "success": true, "outbox_id": id })))
+}
+
+async fn record_prospect_reply(
+    Extension(state): Extension<Arc<AppState>>,
+    Extension(claims): Extension<Claims>,
+    Json(payload): Json<RecordReplyRequest>,
+) -> Result<Json<serde_json::Value>, (StatusCode, Json<ErrorResponse>)> {
+    require_outreach_admin(&claims)?;
+    crate::services::outreach_outbox::record_reply(
+        &state.db_pool,
+        payload.outbox_id,
+        payload.prospect_id,
+        payload.from_email.as_deref().unwrap_or(""),
+        payload.subject.as_deref().unwrap_or(""),
+        payload.body.as_deref().unwrap_or(""),
+    )
+    .await
+    .map_err(|e| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(ErrorResponse {
+                success: false,
+                message: e,
+            }),
+        )
+    })?;
+    Ok(Json(json!({ "success": true, "prospect_id": payload.prospect_id })))
 }
 
 /// GET /api/admin/prospects/outreach-batches/:id — batch + per-item status.
