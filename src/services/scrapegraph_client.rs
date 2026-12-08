@@ -118,6 +118,28 @@ pub async fn extract_site_profile(
     .await
 }
 
+/// Extract public emails and social profiles from a prospect website.
+pub async fn extract_contacts(
+    url: &str,
+    max_pages: usize,
+    force: bool,
+) -> Result<Value, String> {
+    let url = url.trim();
+    if url.is_empty() {
+        return Err("url is required".to_string());
+    }
+
+    post_json(
+        "/v1/enrich",
+        serde_json::json!({
+            "url": url,
+            "max_pages": max_pages.clamp(1, 12),
+            "force": force,
+        }),
+    )
+    .await
+}
+
 /// Extract a generic research brief for a topic or source URL.
 pub async fn extract_web_research(
     url: &str,

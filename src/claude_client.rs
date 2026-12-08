@@ -1683,6 +1683,31 @@ impl ClaudeClient {
                 },
             },
             ClaudeTool {
+                name: "enrich_contacts".to_string(),
+                description: "Extract publicly published emails, social profiles, and contact-form URLs from a business website via ScrapeGraphAI. Returns candidates with source URLs and warnings. This only finds public data; it does not verify a mailbox. Prefer founder/sales/partnership contacts over support/ticket addresses. Use the admin enrichment endpoint to persist results.".to_string(),
+                input_schema: InputSchema {
+                    schema_type: "object".to_string(),
+                    properties: HashMap::from([
+                        ("url".to_string(), PropertyDefinition {
+                            prop_type: "string".to_string(),
+                            description: "The prospect/business website URL.".to_string(),
+                            items: None,
+                        }),
+                        ("max_pages".to_string(), PropertyDefinition {
+                            prop_type: "number".to_string(),
+                            description: "Maximum contact/about/team pages to read (1-12, default: 8).".to_string(),
+                            items: None,
+                        }),
+                        ("force".to_string(), PropertyDefinition {
+                            prop_type: "boolean".to_string(),
+                            description: "Bypass any future cache (default: false).".to_string(),
+                            items: None,
+                        }),
+                    ]),
+                    required: vec!["url".to_string()],
+                },
+            },
+            ClaudeTool {
                 name: "vectorize_crawled_content".to_string(),
                 description: "Store crawled website pages in Qdrant vector database for semantic search. Takes the feature_tag and pages array returned by browserbase_crawl_website, embeds each page with Gemini Embedding 2. After this, use search_crawled_content to find information across all pages.".to_string(),
                 input_schema: InputSchema {

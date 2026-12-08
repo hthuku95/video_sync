@@ -128,6 +128,10 @@ pub fn prospect_routes() -> Router {
             post(re_enrich_prospect_contact),
         )
         .route(
+            "/api/admin/prospects/:id/enrich-contacts",
+            post(enrich_prospect_contacts_handler),
+        )
+        .route(
             "/api/admin/prospects/:id/send-email",
             post(send_prospect_email_handler),
         )
@@ -197,6 +201,10 @@ pub fn instagram_routes() -> Router {
         .route(
             "/api/instagram/leads/:id/generate-sample",
             post(instagram_generate_sample),
+        )
+        .route(
+            "/api/instagram/leads/:id/enrich-contacts",
+            post(enrich_instagram_lead_contacts_handler),
         )
         .route(
             "/api/instagram/leads/:id/contact-status",
@@ -4541,6 +4549,46 @@ async fn generate_prospect_sample_pack(
     create_prospect_sample_pack_core(state, id, req).await
 }
 
+async fn enrich_prospect_contacts_handler(
+    Extension(state): Extension<Arc<AppState>>,
+    Extension(claims): Extension<crate::models::auth::Claims>,
+    Path(id): Path<Uuid>,
+) -> Result<Json<serde_json::Value>, (StatusCode, Json<ErrorResponse>)> {
+    let is_admin = claims.is_superuser || claims.is_staff;
+    if !is_admin {
+        let owned: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM prospects WHERE id = $1 AND sourced_by = $2)",
+        )
+        .bind(id)
+        .bind(claims.sub.parse::<i32>().unwrap_or(0))
+        .fetch_one(&state.db_pool)
+        .await
+        .unwrap_or(false);
+        if !owned {
+            return Err((
+                StatusCode::FORBIDDEN,
+                Json(ErrorResponse {
+                    success: false,
+                    message: "You can only enrich prospects you sourced.".to_string(),
+                }),
+            ));
+        }
+    }
+
+    crate::services::contact_enrichment::enrich_prospect(&state.db_pool, id)
+        .await
+        .map(Json)
+        .map_err(|e| {
+            (
+                StatusCode::BAD_GATEWAY,
+                Json(ErrorResponse {
+                    success: false,
+                    message: format!("Contact enrichment failed: {e}"),
+                }),
+            )
+        })
+}
+
 /// Render-native contact enrichment: crawl the prospect's public pages,
 /// extract addresses, classify them, and validate MX over DNS-over-HTTPS.
 /// SMTP mailbox verification is impossible on Render (port 25 is blocked).
@@ -8474,6 +8522,46 @@ Output ONLY the DM body. No quotes, no labels, no preamble."#,
 struct GenerateSampleRequest {
     /// Optional override — for `clipping`, the user must paste a video URL.
     source_url: Option<String>,
+}
+
+async fn enrich_instagram_lead_contacts_handler(
+    Extension(state): Extension<Arc<AppState>>,
+    Extension(claims): Extension<crate::models::auth::Claims>,
+    Path(id): Path<Uuid>,
+) -> Result<Json<serde_json::Value>, (StatusCode, Json<ErrorResponse>)> {
+    let is_admin = claims.is_superuser || claims.is_staff;
+    if !is_admin {
+        let owned: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM instagram_leads WHERE id = $1 AND user_id = $2)",
+        )
+        .bind(id)
+        .bind(claims.sub.parse::<i32>().unwrap_or(0))
+        .fetch_one(&state.db_pool)
+        .await
+        .unwrap_or(false);
+        if !owned {
+            return Err((
+                StatusCode::FORBIDDEN,
+                Json(ErrorResponse {
+                    success: false,
+                    message: "You can only enrich leads you own.".to_string(),
+                }),
+            ));
+        }
+    }
+
+    crate::services::contact_enrichment::enrich_instagram_lead(&state.db_pool, id)
+        .await
+        .map(Json)
+        .map_err(|e| {
+            (
+                StatusCode::BAD_GATEWAY,
+                Json(ErrorResponse {
+                    success: false,
+                    message: format!("Contact enrichment failed: {e}"),
+                }),
+            )
+        })
 }
 
 async fn instagram_generate_sample(

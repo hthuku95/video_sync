@@ -14,7 +14,7 @@ import secrets
 from fastapi import FastAPI, Header, HTTPException
 from pydantic import BaseModel, Field
 
-from core import extract_site_profile_core, extract_web_research_core
+from core import extract_contacts_core, extract_site_profile_core, extract_web_research_core
 
 app = FastAPI(title="VideoSync ScrapeGraph Service", version="1.0.0")
 
@@ -29,6 +29,12 @@ class ResearchRequest(BaseModel):
     url: str = Field(..., min_length=4)
     topic: str = ""
     max_pages: int = Field(default=8, ge=1, le=20)
+    force: bool = False
+
+
+class EnrichRequest(BaseModel):
+    url: str = Field(..., min_length=4)
+    max_pages: int = Field(default=8, ge=1, le=12)
     force: bool = False
 
 
@@ -129,4 +135,43 @@ def research(
         raise HTTPException(
             status_code=502,
             detail=f"research extraction failed: {type(exc).__name__}: {exc}",
+        ) from exc
+
+
+@app.post("/v1/enrich")
+def enrich(
+    body: EnrichRequest,
+    x_api_key: str | None = Header(default=None),
+) -> dict:
+    _check_token(x_api_key)
+    try:
+        result = extract_contacts_core(
+            body.url,
+            max_pages=body.max_pages,
+            force=body.force,
+        )
+        profile = result.get("profile") or {}
+        print(
+            "[scrapegraph] "
+            + json.dumps(
+                {
+                    "mode": "enrich",
+                    "url": result.get("url"),
+                    "emails": len(profile.get("public_emails", [])),
+                    "socials": len(profile.get("socials", [])),
+                    "contact_form": bool(profile.get("contact_form_url")),
+                    "fallback": result.get("fallback"),
+                    "elapsed_ms": result.get("elapsed_ms"),
+                },
+                ensure_ascii=False,
+            ),
+            flush=True,
+        )
+        return result
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except Exception as exc:  # noqa: BLE001 - expose a bounded service error
+        raise HTTPException(
+            status_code=502,
+            detail=f"contact enrichment failed: {type(exc).__name__}: {exc}",
         ) from exc

@@ -3803,6 +3803,7 @@ pub async fn execute_tool_claude(name: &str, args: &Value) -> String {
         "edit_image" => execute_edit_image_claude(args).await,
         "extract_site_profile" => execute_extract_site_profile_claude(args).await,
         "extract_web_research" => execute_extract_web_research_claude(args).await,
+        "enrich_contacts" => execute_enrich_contacts_claude(args).await,
         "browserbase_crawl_website" => execute_browserbase_crawl_website_claude(args).await,
         "auto_generate_video" => execute_auto_generate_video_claude(args).await,
         "generate_video_queries" => execute_generate_video_queries_claude(args),
@@ -4240,6 +4241,7 @@ pub async fn execute_tool_gemini(name: &str, args: &HashMap<String, Value>) -> S
         "edit_image" => execute_edit_image_gemini(args).await,
         "extract_site_profile" => execute_extract_site_profile_gemini(args).await,
         "extract_web_research" => execute_extract_web_research_gemini(args).await,
+        "enrich_contacts" => execute_enrich_contacts_gemini(args).await,
         "browserbase_crawl_website" => execute_browserbase_crawl_website_gemini(args).await,
         "auto_generate_video" => execute_auto_generate_video_gemini(args).await,
         "generate_video_queries" => execute_generate_video_queries_gemini(args),
@@ -23970,6 +23972,43 @@ async fn execute_extract_web_research_gemini(
         Ok(value) => serde_json::to_string_pretty(&value)
             .unwrap_or_else(|e| format!("extract_web_research JSON encode failed: {e}")),
         Err(e) => format!("❌ extract_web_research failed: {e}"),
+    }
+}
+
+async fn execute_enrich_contacts_claude(args: &serde_json::Value) -> String {
+    let url = args.get("url").and_then(|v| v.as_str()).unwrap_or("").trim();
+    let max_pages = args
+        .get("max_pages")
+        .and_then(|v| v.as_u64())
+        .unwrap_or(8) as usize;
+    let force = args.get("force").and_then(|v| v.as_bool()).unwrap_or(false);
+    match crate::services::scrapegraph_client::extract_contacts(url, max_pages, force).await {
+        Ok(value) => serde_json::to_string_pretty(&value)
+            .unwrap_or_else(|e| format!("enrich_contacts JSON encode failed: {e}")),
+        Err(e) => format!("❌ enrich_contacts failed: {e}"),
+    }
+}
+
+async fn execute_enrich_contacts_gemini(
+    args: &std::collections::HashMap<String, serde_json::Value>,
+) -> String {
+    let url = args
+        .get("url")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim();
+    let max_pages = args
+        .get("max_pages")
+        .and_then(|v| v.as_u64())
+        .unwrap_or(8) as usize;
+    let force = args
+        .get("force")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    match crate::services::scrapegraph_client::extract_contacts(url, max_pages, force).await {
+        Ok(value) => serde_json::to_string_pretty(&value)
+            .unwrap_or_else(|e| format!("enrich_contacts JSON encode failed: {e}")),
+        Err(e) => format!("❌ enrich_contacts failed: {e}"),
     }
 }
 

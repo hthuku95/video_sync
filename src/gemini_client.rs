@@ -3078,6 +3078,37 @@ impl GeminiClient {
                         },
                     },
 
+                    // SCRAPEGRAPH CONTACT ENRICHMENT
+                    // =====================================================================
+
+                    FunctionDeclaration {
+                        name: "enrich_contacts".to_string(),
+                        description: "Extract publicly published emails, social profiles, and contact-form URLs from a business website via ScrapeGraphAI. Returns candidates with source URLs and warnings. This only finds public data; it does not verify a mailbox. Prefer founder/sales/partnership contacts over support/ticket addresses. Use the admin enrichment endpoint to persist results.".to_string(),
+                        parameters: Parameters {
+                            param_type: "object".to_string(),
+                            properties: {
+                                let mut props = HashMap::new();
+                                props.insert("url".to_string(), PropertyDefinition {
+                                    prop_type: "string".to_string(),
+                                    description: "The prospect/business website URL.".to_string(),
+                                    items: None,
+                                });
+                                props.insert("max_pages".to_string(), PropertyDefinition {
+                                    prop_type: "number".to_string(),
+                                    description: "Maximum contact/about/team pages to read (1-12, default: 8).".to_string(),
+                                    items: None,
+                                });
+                                props.insert("force".to_string(), PropertyDefinition {
+                                    prop_type: "boolean".to_string(),
+                                    description: "Bypass any future cache (default: false).".to_string(),
+                                    items: None,
+                                });
+                                props
+                            },
+                            required: vec!["url".to_string()],
+                        },
+                    },
+
                     // VECTORIZE CRAWLED CONTENT — store pages in Qdrant for semantic search
                     // =====================================================================
 

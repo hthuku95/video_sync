@@ -6,6 +6,7 @@ pub mod artifact_verifier;
 pub mod av_sync_qa;
 pub mod workflow_artifact;
 pub mod campaign_engine;
+pub mod contact_enrichment;
 pub mod craft_qa;
 pub mod chat_agent_worker;
 pub mod cookie_health;

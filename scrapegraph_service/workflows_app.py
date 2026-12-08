@@ -14,7 +14,7 @@ import sys
 
 from render import TaskContext, Workflows
 
-from core import extract_site_profile_core, extract_web_research_core
+from core import extract_contacts_core, extract_site_profile_core, extract_web_research_core
 
 
 app = Workflows()
@@ -76,6 +76,29 @@ def extract_web_research_task(
         f"facts={len(profile.get('key_facts', []))} "
         f"fallback={result.get('fallback')} "
         f"elapsed_ms={result.get('elapsed_ms')}",
+        flush=True,
+    )
+    return result
+
+
+@app.task(
+    name="extract_contacts",
+    plan=os.getenv("SCRAPEGRAPH_TASK_PLAN", "2c-4g"),
+    timeout_seconds=int(os.getenv("SCRAPEGRAPH_TASK_TIMEOUT_SECS", "900")),
+)
+def extract_contacts_task(
+    ctx: TaskContext,
+    url: str,
+    max_pages: int = 8,
+    force: bool = False,
+) -> dict:
+    result = extract_contacts_core(url, max_pages=max_pages, force=force)
+    profile = result.get("profile") or {}
+    print(
+        "[extract_contacts] "
+        f"emails={len(profile.get('public_emails', []))} "
+        f"socials={len(profile.get('socials', []))} "
+        f"fallback={result.get('fallback')}",
         flush=True,
     )
     return result

@@ -13,10 +13,13 @@ from scrapegraphai.graphs import SmartScraperGraph, SmartScraperMultiLiteGraph
 from scrapegraphai.nodes import graph_iterator_node
 
 from config import graph_config, nim_model_name
+from contact_extract import discover_contact_pages, extract_candidates
 from discovery import discover_urls, normalize_base_url
 from prompt import PROMPT_VERSION, SITE_PROFILE_PROMPT
+from prompt_contact import CONTACT_PROMPT, CONTACT_PROMPT_VERSION
 from prompt_research import RESEARCH_PROMPT, RESEARCH_PROMPT_VERSION
 from schema import SiteProfile
+from schema_contact import ContactProfile
 from schema_research import ResearchProfile
 
 logger = logging.getLogger(__name__)
@@ -213,6 +216,119 @@ def extract_web_research_core(
         "pages": pages,
         "model": nim_model_name(),
         "prompt_version": RESEARCH_PROMPT_VERSION,
+        "fallback": fallback,
+        "elapsed_ms": elapsed_ms,
+    }
+
+
+def extract_contacts_core(
+    url: str,
+    max_pages: int = 8,
+    force: bool = False,
+) -> dict:
+    """Extract public emails/socials from a prospect website.
+
+    Deterministic HTML extraction is authoritative. ScrapeGraphAI may add
+    role/context, but an email/social that is not in the deterministic set is
+    discarded as unverified. This prevents hallucinated contacts.
+    """
+    started = time.monotonic()
+    base = normalize_base_url(url)
+    pages = discover_contact_pages(base, max_pages=max_pages)
+    if not pages:
+        pages = [base]
+
+    det = extract_candidates(pages)
+    prompt = CONTACT_PROMPT.replace("{url}", base)
+    warnings: list[str] = []
+    graph_profile: dict = {}
+    fallback = False
+
+    try:
+        graph = SmartScraperMultiLiteGraph(
+            prompt=prompt,
+            source=pages,
+            config=graph_config(),
+            schema=ContactProfile,
+        )
+        result = graph.run()
+        graph_profile = ContactProfile.model_validate(
+            _coerce_profile(result)
+        ).model_dump()
+    except Exception as exc:  # noqa: BLE001 - deterministic extraction still works
+        logger.warning("contact graph extraction failed: %s", exc)
+        warnings.append(f"ScrapeGraph contact extraction failed: {exc}")
+        fallback = True
+
+    det_emails = {item["email"]: item for item in det["emails"]}
+    det_socials = {
+        f"{item['platform']}:{item['handle'].lower()}": item
+        for item in det["socials"]
+    }
+
+    public_emails: list[dict] = []
+    seen_emails: set[str] = set()
+    for email, item in det_emails.items():
+        merged = dict(item)
+        for llm_item in graph_profile.get("public_emails", []):
+            if str(llm_item.get("email", "")).lower() == email:
+                merged["role"] = llm_item.get("role", "") or merged.get("role", "")
+                merged["context"] = (
+                    llm_item.get("context", "") or merged.get("context", "")
+                )
+                break
+        public_emails.append(merged)
+        seen_emails.add(email)
+
+    for llm_item in graph_profile.get("public_emails", []):
+        email = str(llm_item.get("email", "")).lower()
+        if email and email not in seen_emails:
+            warnings.append(f"discarded unverified email {email}")
+            seen_emails.add(email)
+
+    socials: list[dict] = []
+    seen_socials: set[str] = set()
+    for key, item in det_socials.items():
+        socials.append(dict(item))
+        seen_socials.add(key)
+
+    for llm_item in graph_profile.get("socials", []):
+        platform = str(llm_item.get("platform", "")).lower()
+        handle = str(llm_item.get("handle", "")).lower()
+        key = f"{platform}:{handle}"
+        if key and key not in seen_socials:
+            warnings.append(f"discarded unverified social {platform}:{handle}")
+            seen_socials.add(key)
+
+    contact_form = det["contact_forms"][0] if det["contact_forms"] else ""
+    if not contact_form:
+        candidate = str(graph_profile.get("contact_form_url", "")).strip()
+        if candidate.startswith(("http://", "https://")):
+            parsed = urlparse(candidate)
+            if parsed.hostname and parsed.hostname.removeprefix("www.") == urlparse(base).hostname.removeprefix("www."):
+                contact_form = candidate
+
+    domain = urlparse(base).hostname or ""
+    site_name = str(graph_profile.get("site_name", "")).strip() or domain.removeprefix("www.")
+    profile = {
+        "site_name": site_name,
+        "domain": domain,
+        "public_emails": public_emails,
+        "socials": socials,
+        "contact_form_url": contact_form,
+        "contact_page_urls": pages,
+        "warnings": list(dict.fromkeys([*warnings, *graph_profile.get("warnings", [])])),
+    }
+    if not public_emails:
+        profile["warnings"].append("no published email found; use the contact form or a social profile")
+
+    elapsed_ms = round((time.monotonic() - started) * 1000)
+    return {
+        "url": base,
+        "profile": profile,
+        "pages": pages,
+        "model": nim_model_name(),
+        "prompt_version": CONTACT_PROMPT_VERSION,
         "fallback": fallback,
         "elapsed_ms": elapsed_ms,
     }

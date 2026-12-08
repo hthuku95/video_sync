@@ -83,6 +83,7 @@ fn tool_label(tool: &str) -> &'static str {
         "manim_execute_script" => "Rendering diagrams",
         "extract_site_profile" => "Reading the prospect's website",
         "extract_web_research" => "Researching the topic",
+        "enrich_contacts" => "Finding public contact channels",
         "browserbase_crawl_website" => "Reading the website",
         "vectorize_crawled_content" | "search_crawled_content" => "Researching the brand",
         "generate_clip_compilation" => "Finding the best moments",

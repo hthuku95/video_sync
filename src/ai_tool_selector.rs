@@ -259,6 +259,7 @@ fn narrative_core() -> Vec<&'static str> {
     vec![
         "extract_site_profile",
         "extract_web_research",
+        "enrich_contacts",
         "generate_image",
         "view_image",
         "generate_video_script",
