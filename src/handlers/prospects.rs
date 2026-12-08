@@ -5033,7 +5033,13 @@ pub(crate) async fn create_prospect_sample_pack_core(
             source_record_id: Some(delivery_id),
             idempotency_key: Some(format!("prospect-sample-agentic:{id}")),
             reference_images: vec![],
-        nim_profile: None,
+        // Validation/outreach sample runs use the dedicated education NIM
+        // budget instead of the shared key that is currently saturated.
+        nim_profile: if service == "landing_page" {
+            Some("education".to_string())
+        } else {
+            None
+        },
         lane: "interactive".to_string(),
         },
     )

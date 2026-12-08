@@ -26,6 +26,7 @@ fn service_token() -> Option<String> {
 }
 
 async fn post_json(path: &str, payload: Value) -> Result<Value, String> {
+    const MAX_ATTEMPTS: u32 = 3;
     let endpoint = format!("{}{}", service_url(), path);
 
     let client = reqwest::Client::builder()
@@ -34,33 +35,62 @@ async fn post_json(path: &str, payload: Value) -> Result<Value, String> {
         .build()
         .map_err(|e| format!("scrapegraph client build failed: {e}"))?;
 
-    let mut request = client.post(&endpoint).json(&payload);
-    if let Some(token) = service_token() {
-        request = request.header("X-API-Key", token);
-    }
+    let mut last_error = String::from("scrapegraph request failed");
 
-    let response = request
-        .send()
-        .await
-        .map_err(|e| format!("scrapegraph request failed: {e}"))?;
+    for attempt in 1..=MAX_ATTEMPTS {
+        let mut request = client.post(&endpoint).json(&payload);
+        if let Some(token) = service_token() {
+            request = request.header("X-API-Key", token);
+        }
 
-    let status = response.status();
-    let body = response
-        .text()
-        .await
-        .map_err(|e| format!("scrapegraph response read failed: {e}"))?;
+        let response = match request.send().await {
+            Ok(response) => response,
+            Err(e) => {
+                last_error = format!("scrapegraph request failed: {e}");
+                if attempt < MAX_ATTEMPTS {
+                    tokio::time::sleep(Duration::from_secs(2 * attempt as u64)).await;
+                    continue;
+                }
+                return Err(last_error);
+            }
+        };
 
-    if !status.is_success() {
+        let status = response.status();
+        let body = match response.text().await {
+            Ok(body) => body,
+            Err(e) => {
+                last_error = format!("scrapegraph response read failed: {e}");
+                if attempt < MAX_ATTEMPTS {
+                    tokio::time::sleep(Duration::from_secs(2 * attempt as u64)).await;
+                    continue;
+                }
+                return Err(last_error);
+            }
+        };
+
+        if status.is_success() {
+            return serde_json::from_str::<Value>(&body)
+                .map_err(|e| format!("scrapegraph returned invalid JSON: {e}"));
+        }
+
         let snippet: String = body.chars().take(2_000).collect();
-        return Err(format!(
+        last_error = format!(
             "scrapegraph returned HTTP {}: {}",
             status.as_u16(),
             snippet
-        ));
+        );
+
+        let retryable = status == reqwest::StatusCode::TOO_MANY_REQUESTS
+            || status.is_server_error();
+        if retryable && attempt < MAX_ATTEMPTS {
+            tokio::time::sleep(Duration::from_secs(2 * attempt as u64)).await;
+            continue;
+        }
+
+        return Err(last_error);
     }
 
-    serde_json::from_str::<Value>(&body)
-        .map_err(|e| format!("scrapegraph returned invalid JSON: {e}"))
+    Err(last_error)
 }
 
 /// Extract a factual site profile from the private ScrapeGraphAI service.
