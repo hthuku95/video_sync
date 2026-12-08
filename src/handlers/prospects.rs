@@ -13045,6 +13045,7 @@ async fn enrich_contacts_batch(
     let prospects: Vec<Uuid> = sqlx::query_scalar(
         "SELECT id FROM prospects \
          WHERE external_url ~* '^https?://' \
+           AND external_url NOT ILIKE '%producthunt.com%' \
            AND contact_enrichment->'scrapegraph' IS NULL \
            AND ($1::text IS NULL OR service_type = $1) \
          ORDER BY created_at DESC LIMIT $2",

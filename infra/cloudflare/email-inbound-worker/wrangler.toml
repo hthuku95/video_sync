@@ -1,0 +1,8 @@
+name = "videosync-email-inbound"
+main = "src/index.js"
+compatibility_date = "2026-12-08"
+compatibility_flags = ["nodejs_compat"]
+
+[vars]
+APP_WEBHOOK_URL = "https://vs-api-pro.onrender.com/api/webhooks/email/inbound"
+FORWARD_TO = "harryomollo95@gmail.com"
