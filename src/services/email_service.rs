@@ -60,6 +60,9 @@ async fn resend_send(
     let api_key = std::env::var("RESEND_API_KEY")
         .map_err(|_| "RESEND_API_KEY not set".to_string())?;
     let client = reqwest::Client::builder()
+        // Resend sits behind Cloudflare, which rejects requests with no/bot-like
+        // User-Agent (HTTP 403, Cloudflare error 1010).
+        .user_agent("VideoSync/1.0 (support@videosync.ink)")
         .timeout(std::time::Duration::from_secs(30))
         .build()
         .unwrap_or_default();

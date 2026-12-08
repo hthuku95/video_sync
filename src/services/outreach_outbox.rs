@@ -64,9 +64,14 @@ pub async fn prepare_send(
         ));
     }
 
+    // Exact address, plus domain-wide suppressions stored as `*@domain.com`
+    // or `@domain.com`. This honors "remove every address at this company".
     let suppressed: Option<String> = sqlx::query_scalar(
         "SELECT reason FROM outreach_suppressions \
-         WHERE lower(email) = lower($1) LIMIT 1",
+         WHERE lower(email) = lower($1) \
+            OR lower(email) = concat('*@', split_part(lower($1), '@', 2)) \
+            OR lower(email) = concat('@', split_part(lower($1), '@', 2)) \
+         LIMIT 1",
     )
     .bind(&email)
     .fetch_optional(pool)
@@ -283,7 +288,11 @@ pub async fn check_recipient(
         return Ok(Some(format!("email_quality: {}", quality.as_str())));
     }
     if let Some(reason) = sqlx::query_scalar::<_, String>(
-        "SELECT reason FROM outreach_suppressions WHERE lower(email)=lower($1) LIMIT 1",
+        "SELECT reason FROM outreach_suppressions \
+         WHERE lower(email)=lower($1) \
+            OR lower(email)=concat('*@', split_part(lower($1), '@', 2)) \
+            OR lower(email)=concat('@', split_part(lower($1), '@', 2)) \
+         LIMIT 1",
     )
     .bind(&email)
     .fetch_optional(pool)
