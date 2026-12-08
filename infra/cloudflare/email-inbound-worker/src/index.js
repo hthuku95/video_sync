@@ -15,13 +15,20 @@ function htmlToText(html) {
 
 export default {
   async email(message, env) {
-    const parsed = await PostalMime.parse(message.raw);
-
-    // Keep the human inbox working exactly as before.
+    // Preserve the human inbox first. A malformed MIME body must never stop
+    // support@videosync.ink from reaching Gmail.
     try {
       await message.forward(env.FORWARD_TO);
     } catch (error) {
       console.error("forward to Gmail failed", error);
+    }
+
+    let parsed;
+    try {
+      parsed = await PostalMime.parse(message.raw);
+    } catch (error) {
+      console.error("MIME parse failed; Gmail forward already completed", error);
+      return;
     }
 
     const payload = {
